@@ -410,7 +410,7 @@ test('applyPull：写会话（备份 + attach）、fork 另存、附件内容寻
     const plan = await planPull(ctx, remote);
     const result = await applyPull(ctx, remote, plan);
 
-    assert.equal(result.restartRequired, false);
+    assert.equal(result.restartRequired, true, '拉取改动/挂载了会话 → 应提示刷新界面/重启');
     assert.equal(result.applied.sessions, 1);
     assert.equal(result.applied.forked, 1);
     assert.equal(result.applied.attachments, 1);

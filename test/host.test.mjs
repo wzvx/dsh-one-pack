@@ -3,7 +3,7 @@
 // without touching the network or the real profile.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, existsSync } from 'node:fs'
+import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -191,6 +191,31 @@ test('apply() wires the HTTP API and agent tools', async () => {
     assert.equal(schedule.enabled, true)
     assert.equal(schedule.time, '18:00')
     assert.equal(schedule.direction, 'push')
+
+    // POST schedule {clearError:true}：只清失败提醒，保留 lastRunAt/enabled（清了 lastRunAt 会当天重推）
+    const stateFile = join(home, 'one-pack', 'state.json')
+    const seeded = JSON.parse(readFileSync(stateFile, 'utf8'))
+    seeded.schedule.lastError = 'SCHEDULE_FAILED: fetch failed'
+    seeded.schedule.lastRunAt = '2026-01-01T10:00:00.000Z'
+    writeFileSync(stateFile, JSON.stringify(seeded))
+    const dismissRes = fakeResponse()
+    await routes[0].handler(
+      {
+        method: 'POST',
+        url: '/one-pack/api/schedule',
+        headers: {},
+        async *[Symbol.asyncIterator]() {
+          yield Buffer.from(JSON.stringify({ clearError: true }))
+        },
+      },
+      dismissRes,
+    )
+    assert.equal(dismissRes.status, 200)
+    const dismissed = JSON.parse(dismissRes.body).result.schedule
+    assert.equal(dismissed.lastError, '', '消除提醒后 lastError 应为空')
+    assert.equal(dismissed.enabled, true)
+    assert.equal(dismissed.time, '18:00')
+    assert.equal(dismissed.lastRunAt, '2026-01-01T10:00:00.000Z', '消除提醒不得动 lastRunAt，否则当天会重推一次')
 
     const badSched = fakeResponse()
     await routes[0].handler(

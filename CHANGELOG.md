@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.2
+
+- 自动推送失败提醒可点击消除：定时开关下方的橙色告警右侧新增「×」，点击只清除提醒文本（保留 `lastRunAt`/lastOk，不会当天立即重推）；`POST /schedule` 新增 `{clearError:true}` 白名单字段
+- 拉取会话后不再需要盲目重启：拉取真正改动/挂载过会话时 `applied.restartRequired` 为 true，面板弹出「立即重启」对话框（实际是刷新界面即可显示新会话；attach 走宿主 workspaceRegistry 实时挂载）；拉取按钮副标题同步加上「拉取会话后需刷新界面或重启 DSH 才会显示新会话」
+- 重启对话框与结果文案更新：说明点「立即重启」重新加载界面通常即可，若仍无效再关闭重开 DSH（zh/en 同步）
+
 ## 0.5.1
 
 GitHub 账号改名 `Zhang-Eli` → `wzvx`，把署名与仓库链接全部跟上（无功能改动）。

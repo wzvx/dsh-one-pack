@@ -559,6 +559,8 @@ export function apply(ctx) {
               if ('enabled' in body) patch.enabled = body.enabled;
               if ('time' in body) patch.time = body.time;
               if ('direction' in body) patch.direction = body.direction;
+              // 面板「×」消除定时失败提醒：只清 lastError，不动 lastRunAt（动了会当天重推）
+              if (body.clearError === true) patch.clearError = true;
               const schedule = await engine.updateSchedule(patch);
               sendJson(res, 200, { ok: true, result: { schedule } });
               return;

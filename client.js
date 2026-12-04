@@ -148,6 +148,7 @@ window.__ModuleLoader__.load({
       scheduleLabel: '自动推送',
       scheduleHint: '每天 {time} 自动推送一次（DSH 运行时生效）。',
       scheduleError: '定时设置保存失败',
+      scheduleDismiss: '消除提醒',
       bgRunning: '后台同步中…',
       bgPushing: '推送中…',
       bgPulling: '拉取中…',
@@ -157,7 +158,7 @@ window.__ModuleLoader__.load({
       actionPull: '拉取',
       importedSessions: '已导入 {count} 个会话到工作区',
       restartTitle: '需要重启才能生效',
-      restartBody: '本次同步更新了插件或设置。点「立即重启」会重新加载界面；若仍有内容未生效，请关闭并重新打开 DSH。',
+      restartBody: '本次同步改动了插件、设置或会话。点「立即重启」会重新加载界面；若仍有内容（比如新会话）没出现，请关闭并重新打开 DSH。',
       restartNow: '立即重启',
       restartLater: '好的',
       feedback: '反馈问题',
@@ -187,6 +188,7 @@ window.__ModuleLoader__.load({
       syncPull: '拉取',
       syncPushDesc: '把本机打包内容提交到远端仓库',
       syncPullDesc: '从远端仓库还原到本机，覆盖前会先备份',
+      syncPullRestartNote: '拉取会话后需刷新界面或重启 DSH 才会显示新会话',
       syncPreviewing: '正在生成计划…',
       syncPreviewFailed: '生成同步计划失败',
       syncNeedConfig: '先配置仓库和 Token 才能同步。',
@@ -217,7 +219,7 @@ window.__ModuleLoader__.load({
       previewCommit: '提交 {sha}',
       previewExpiredHint: '计划可能已过期，必要时重新生成。',
       remoteAheadHint: '远端比本机更新，已按强制模式重新生成计划，请确认后再次执行。',
-      restartRequired: '部分更改需要重启 DSH 才会生效。',
+      restartRequired: '部分更改（如拉取的会话）需刷新界面或重启 DSH 才会生效。',
       previewEmptyPlan: '这次没有需要同步的内容。',
 
       historyTitle: '最近历史',
@@ -367,6 +369,7 @@ window.__ModuleLoader__.load({
       scheduleLabel: 'Auto push',
       scheduleHint: 'Pushes once a day at {time} while DSH is running.',
       scheduleError: 'Could not save schedule',
+      scheduleDismiss: 'Dismiss',
       bgRunning: 'Syncing in background…',
       bgPushing: 'Pushing…',
       bgPulling: 'Pulling…',
@@ -376,7 +379,7 @@ window.__ModuleLoader__.load({
       actionPull: 'pull',
       importedSessions: 'Imported {count} session(s) into the workspace',
       restartTitle: 'Restart needed to apply changes',
-      restartBody: 'This sync updated plugins or settings. “Restart now” reloads the interface; if something still does not apply, close and reopen DSH.',
+      restartBody: 'This sync changed plugins, settings, or sessions. “Restart now” reloads the interface; if something (e.g. new sessions) still does not appear, close and reopen DSH.',
       restartNow: 'Restart now',
       restartLater: 'OK',
       feedback: 'Feedback',
@@ -406,6 +409,7 @@ window.__ModuleLoader__.load({
       syncPull: 'Pull',
       syncPushDesc: 'Commit the packed local state to the remote repository',
       syncPullDesc: 'Restore the remote state locally, backing up before overwrite',
+      syncPullRestartNote: 'Pulled sessions appear after a UI reload or DSH restart',
       syncPreviewing: 'Building plan…',
       syncPreviewFailed: 'Failed to build the sync plan',
       syncNeedConfig: 'Configure a repository and token before syncing.',
@@ -436,7 +440,7 @@ window.__ModuleLoader__.load({
       previewCommit: 'commit {sha}',
       previewExpiredHint: 'The plan may have expired; rebuild it if execution fails.',
       remoteAheadHint: 'The remote is ahead; the plan was rebuilt in force mode, please confirm and execute again.',
-      restartRequired: 'Some changes take effect after restarting DSH.',
+      restartRequired: 'Some changes (e.g. pulled sessions) take effect after reloading the UI or restarting DSH.',
       previewEmptyPlan: 'Nothing needs to be synced this time.',
 
       historyTitle: 'Recent history',
@@ -638,6 +642,11 @@ window.__ModuleLoader__.load({
 .op-inline{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .op-hint{font-size:11.5px;line-height:1.5;color:var(--dsw-alias-label-secondary)}
 .op-hint[data-tone="warn"]{color:var(--dsw-alias-state-warn-primary)}
+.op-schedule-error{display:flex;align-items:flex-start;gap:6px;min-width:0}
+.op-schedule-error>.op-hint{flex:1 1 auto;min-width:0;overflow-wrap:anywhere}
+.op-dismiss-x{flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:14px;line-height:1;cursor:pointer}
+.op-dismiss-x:hover{color:var(--dsw-alias-label-primary)}
+.op-dismiss-x:disabled{opacity:.5;cursor:default}
 .op-hint[data-tone="error"]{color:var(--dsw-alias-state-error-primary)}
 .op-divider{height:1px;background:var(--dsw-alias-border-l2);margin:2px 0}
 .op-toggle-row{display:flex;align-items:center;gap:10px;padding:7px 0;border-bottom:1px dashed var(--dsw-alias-border-l2)}
@@ -661,6 +670,7 @@ window.__ModuleLoader__.load({
 .op-sync-btn[data-dir="push"] .op-sync-btn-top{color:var(--dsw-alias-brand-primary)}
 .op-sync-btn[data-dir="pull"] .op-sync-btn-top{color:var(--dsw-alias-state-success-primary)}
 .op-sync-btn-desc{font-size:11.5px;color:var(--dsw-alias-label-secondary);line-height:1.45}
+.op-sync-btn-note{display:block;font-size:11px;line-height:1.45;color:var(--dsw-alias-state-warn-primary)}
 .op-history{display:flex;flex-direction:column;gap:0}
 .op-hist-row{display:flex;align-items:flex-start;gap:8px;padding:7px 0;border-bottom:1px dashed var(--dsw-alias-border-l2);min-width:0}
 .op-hist-row:last-child{border-bottom:0}
@@ -835,8 +845,16 @@ window.__ModuleLoader__.load({
     }
 
     function FeedbackIcon({ size } = {}) {
-      const s = size || 13
-      return svg(s, [
+      const s = size || 14
+      // The bubble path is authored on a 16-unit canvas (x 2.9–13.2, y 3.5–13.2).
+      // The shared svg() helper hardcodes viewBox '0 0 24 24', which leaves the
+      // glyph filling only half the box and renders it as a tiny dot beside the
+      // 12px footer text — so this icon builds its own <svg> with a 16-unit box.
+      return h('svg', {
+        width: s, height: s, viewBox: '0 0 16 16', fill: 'none',
+        stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round',
+        'aria-hidden': true, focusable: 'false',
+      }, [
         h('path', { key: 'a', d: 'M13.2 8c0 2.5-2.3 4.5-5.2 4.5-.7 0-1.3-.1-1.9-.3l-2.9 1 .9-2.4c-.7-.7-1.2-1.7-1.2-2.8 0-2.5 2.3-4.5 5.1-4.5s5.2 2 5.2 4.5Z' }),
       ])
     }
@@ -1612,7 +1630,8 @@ window.__ModuleLoader__.load({
           running ? Spinner() : (isPush ? h(PushIcon, { size: 16 }) : h(PullIcon, { size: 16 })),
           isPush ? t('syncPush') : t('syncPull')),
         h('span', { className: 'op-sync-btn-desc' },
-          running ? t('syncPreviewing') : (isPush ? t('syncPushDesc') : t('syncPullDesc'))))
+          running ? t('syncPreviewing') : (isPush ? t('syncPushDesc') : t('syncPullDesc'))),
+        isPush ? null : h('span', { className: 'op-sync-btn-note' }, t('syncPullRestartNote')))
       }
 
       const syncParts = []
@@ -1680,7 +1699,16 @@ window.__ModuleLoader__.load({
           ? h('p', { className: 'op-hint', style: { margin: 0 } }, t('scheduleHint', { time: scheduleTime }))
           : null,
         scheduleState.lastError
-          ? h('p', { className: 'op-hint', 'data-tone': 'warn', style: { margin: 0 } }, scheduleState.lastError)
+          ? h('div', { className: 'op-schedule-error' },
+              h('p', { className: 'op-hint', 'data-tone': 'warn', style: { margin: 0 } }, scheduleState.lastError),
+              h('button', {
+                type: 'button',
+                className: 'op-dismiss-x',
+                title: t('scheduleDismiss'),
+                'aria-label': t('scheduleDismiss'),
+                disabled: scheduleBusy,
+                onClick: () => { void saveSchedule({ clearError: true }) },
+              }, '×'))
           : null,
         scheduleError
           ? h('p', { className: 'op-hint', 'data-tone': 'error', style: { margin: 0 } }, scheduleError)
@@ -1782,7 +1810,7 @@ window.__ModuleLoader__.load({
           rel: 'noreferrer noopener',
           title: t('feedback') + ' · ' + ISSUES_URL,
           'aria-label': t('feedback') + ' · ' + ISSUES_URL,
-        }, h(FeedbackIcon, { size: 13 }), t('feedback')),
+        }, h(FeedbackIcon, { size: 14 }), t('feedback')),
         h('span', { className: 'op-foot-dev' },
           h('span', { className: 'op-foot-dev-label' }, t('developedBy')),
           h('img', {

@@ -153,7 +153,7 @@ export class SyncEngine {
 - `POST /repo/auto` `{name?}` → `engine.autoCreateRepo()`：用已保存 token 在所属账号下创建（或复用）私有同步仓库，写回 `state.repo`；
   错误码 `NO_TOKEN` / `INVALID_REPO_NAME` / `GITHUB_UNAUTHORIZED` / `GITHUB_FORBIDDEN` / `REPO_CREATE_FAILED`
 - `POST /sync` `{direction:'push'|'pull', phase:'preview'|'execute', sections?, force?, token?}` → preview/execute 结果
-- `POST /schedule` `{enabled?, time?, direction?}` → `engine.updateSchedule()`，保存每天定时推送设置（`time` 为 `HH:MM` 本地时间）；
+- `POST /schedule` `{enabled?, time?, direction?, clearError?}` → `engine.updateSchedule()`，保存每天定时推送设置（`time` 为 `HH:MM` 本地时间）；`clearError:true` 仅清除 `lastError` 提醒（保留 `lastRunAt`，避免当天重推）；
   错误码 `INVALID_SCHEDULE`。`GET /status` 额外返回 `schedule:{enabled,time,direction,lastRunAt,lastOk,lastError}`
 - `POST /sync/start` `{direction:'push'|'pull', token, force?}` → 202 `{job}`：后台执行一次 execute（消费 preview token），立即返回任务 id
 - `GET  /sync/job?id=<jobId>` → `{job:{id,direction,status:'running'|'done'|'failed',startedAt,finishedAt,result,error}}`；未知 id → `JOB_NOT_FOUND`
@@ -177,6 +177,7 @@ export class SyncEngine {
 - 下方最近历史：每条显示方向/结果/时间/commit，副标题为本次同步的分区列表；告警数量可点击展开全文。
 - preview 摘要对话框保留（items/warnings + 确认执行）；确认后改走 `POST /sync/start`，面板不阻塞，顶部显示「后台同步中」chip，`pollJob` 轮询 `GET /sync/job`，完成后 toast + 刷新状态/历史。
 - 拉取结果 `applied.restartRequired` 为 true 时弹 `RestartDialog`（立即重启 / 好的）；「立即重启」先 `POST /restart` 再 `location.reload()`。拉取结果含会话导入时额外提示「已导入 N 个会话到工作区」。
+- 会话是宿主启动时扫盘登记的：拉取实际改动/挂载过会话（write/import/fork 任一 >0）时 `sessions.applyPull` 返回 `restartRequired:true`，弹对话框刷新界面即可；拉取按钮副标题带同样的刷新提示（`syncPullRestartNote`）。定时失败告警行右侧「×」调 `saveSchedule({clearError:true})` 只清提醒文本。
 - 全部文案走 locale（zh/en），颜色只用 `var(--dsw-alias-*)`。
 - 错误边界 `PanelBoundary` 包住整个面板，渲染异常只显示错误卡片 + 重试，不再黑屏。
 client.js 只需 fetch `/one-pack/api/*`，不碰 host 内部。
