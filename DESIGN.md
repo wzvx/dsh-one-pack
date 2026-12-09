@@ -14,9 +14,9 @@ One Pack 是一个 DSH host + web client 插件：把一个 DSH 环境里**可�
 |---|---|---|---|---|
 | `plugins` | **on** | pluginManager.listBundles() + listPlugins()：已装 bundle 的安装规格（installTarget.spec / name@version）、启停状态；已挂载条目的 enabled | `plugins/bundles.json` | pluginManager.installBundle(spec,{enabled,saveExact:true})；setBundleEnabled / setPluginEnabled |
 | `settings` | **on** | configEditor.configuration() 中每个 entry 的 `override`（只导出显式用户覆盖，不导出 inherited 默认值）；敏感字段递归脱敏 | `settings/config.json` | 按 entry.id 匹配后 configEditor.edit(entry, () => override)；缺失条目 warning |
-| `skills` | off | `$DSH_HOME/skills/**` 文件树（硬排除 + 体积上限） | `skills/<rel>` + `skills/_index.json` | 覆盖写（先备份）；远端为准，不删除本地多余技能 |
-| `sessions` | off | 会话文件 `session.v4.jsonl.zstd` + 被引用附件 + 工作区注册信息 | `sessions/<project>/<id>.jsonl.zstd`、`sessions/attachments/<sha>.<ext>`、`sessions/_index.json` | 改 header.cwd → 写入本地 sessions 目录 → workspaceRegistry.resolveByPath/create + attachSession；body 前缀比较，分叉另存 fork |
-| `files` | off | 用户显式登记的目录（`state.files.paths`）内的文件 | `files/<projectKey>/<rel>` + `files/_index.json` | 还原到原 cwd（不存在则用映射目录），冲突另存 `.remote-<stamp><ext>`；硬排除 + 体积上限 |
+| `skills` | off | `$DSH_HOME/skills/**` 文件树（硬排除 + 体积上限 + 敏感值形状扫描） | `skills/<rel>` + `skills/_index.json` | 覆盖写（先备份）；远端为准，不删除本地多余技能 |
+| `sessions` | off | 会话文件 `session.v4.jsonl.zstd`（正在写入的整单元跳过）+ 被引用附件 + 工作区注册信息 + 删除墓碑 | `sessions/<project>/<id>.jsonl.zstd`、`sessions/attachments/<sha>.<ext>`、`sessions/_index.json` | 改 header.cwd → 写入本地 sessions 目录 → workspaceRegistry.resolveByPath/create + attachSession；body 前缀比较，分叉另存 fork |
+| `files` | off | 用户显式登记的目录（`state.files.paths`）内的文件（命中疑似密钥值的默认跳过） | `files/<projectKey>/<rel>` + `files/_index.json` | 还原到原 cwd（不在则先按 `sourceHome` 重定基，再落映射目录），冲突另存 `.remote-<stamp><ext>`；硬排除 + 体积上限 |
 
 `$DSH_HOME` = `process.env.DSH_HOME || path.join(os.homedir(), '.dsh')`。
 `projectKey(cwd)`：`/ \ :` 连续段折叠为 `-`，非 `[A-Za-z0-9._-]` 码元转 `~XXXX`（4 位大写 hex），两端加 `--`，截断 251（见 `lib/vendor/projectkey.mjs`）。
@@ -31,6 +31,7 @@ One Pack 是一个 DSH host + web client 插件：把一个 DSH 环境里**可�
    "repo":"owner/repo","branch":"main",
    "sections":{"plugins":true,"settings":true,"skills":false,"sessions":false,"files":false},
    "files":{"paths":[],"patterns":[]},
+ "allowSecrets":{"skills":false,"files":false},
    "lastSync":{"at":"ISO","commitSha":"...","direction":"push|pull"}|null,
    "remote":{"commitSha":"...","at":"ISO"}|null}
   ```
@@ -49,6 +50,7 @@ skills/<rel>
 sessions/_index.json
 sessions/<project>/<sessionId>.jsonl.zstd
 sessions/attachments/<sha>.<ext>
+sessions/_tombstones.json     # 删除墓碑（参与 push，不参与增量清理）
 files/_index.json
 files/<projectKey>/<rel>
 ```
@@ -59,6 +61,8 @@ files/<projectKey>/<rel>
 - `skills/_index.json`: `{files:{"<rel>":{"sha256":"...","size":123}}}`
 - `sessions/_index.json`: `{projects:{"<project>":{"originalCwd":"...","title":"..."}}, sessions:{"<id>":{"project":"<project>","title":"...","bodySha":"<sha256>","bytes":123,"updatedAt":"ISO"}}, attachments:{"<sha>":{"bytes":123,"mediaType":"...","name":"...","ext":".png"}}}`
 - `files/_index.json`: `{projects:{"<project>":{"originalCwd":"...","title":"..."}}, files:{"<project>/<rel>":{"sha256":"...","size":123}}}`
+- `sessions/_tombstones.json`: `{schema:1,updatedAt,items:[{id,project,deletedAt}]}`（≤5000；updatedAt 取最新墓碑时间，保证清单不变时字节一致，不破坏「无变更」判定）
+- sessions/files/skills 三个 `_index.json` 都带 `sourceHome`：拉取时用它把导出机目录前缀换成本机 home（`buildHomeRebase` / `rebaseCwd`），命中真实目录才采用。
 - `one-pack.json`: `{schema:1,updatedAt,device,sections:{plugins:{...summary},settings:{...},skills:{...},sessions:{...},files:{...}},files:{"<path>":"<sha256>"}}`
   （`files` 是本次推送全部文件的 sha256 表，orchestrator 用它做新增/变更/不变统计与 pull 跳读）
 
@@ -70,6 +74,10 @@ files/<projectKey>/<rel>
 - push：exclude 未启用分区；若远端 `one-pack.json.updatedAt` 晚于本机 `state.lastSync.at` 且不是本设备 → preview 警告 `remote-ahead`（execute 时要求 `force`，否则返回 code `REMOTE_AHEAD`）。
 - pull：总是先把即将覆盖的文件备份到 `backups/`；安装类操作先备份配置快照。
 - 所有 commit 均为一次 `commitBatch`（一个原子提交），必要时带 base_tree。
+- **互斥**：`execute` 走 `runExclusive` 一道闸（面板/工具/定时共用），撞车抛 `SYNC_BUSY`；`startJob` 已有 running 任务时同样拒绝；`tickSchedule` 在 `syncBusy` 时直接让路给下一轮 tick。
+- **基线三态**：本设备远端更新 + 本机无 `lastSync` → 收养（warning `BASELINE_ADOPTED`，不要求 force）；本机有 `lastSync` 且落后 → `REMOTE_AHEAD` 要 force；其余放行。
+- **大删除护栏**：`planPushDeletes` 汇总每个分区的删除数，删除占比 >30% 且远端基数 >10 → 预览 warning `MASS_DELETION`、执行 `REMOTE_MASS_DELETE`（force 可越）；分区可用 `keepOnPush:[rel]` 声明永不 prune 的路径（sessions 用它保墓碑）。
+- **敏感值**：`scanSecretValues/inspectUploadSecrets`（lib/util.mjs）按值形状扫 skills/files 的文本文件，命中默认跳过并告警；`state.allowSecrets.{skills,files}=true` 才放行；判定保守（变量引用/占位符/全同/字母表连续段一律放过）。
 
 ## 5. Host 模块接口（精确）
 
@@ -107,7 +115,8 @@ GitHubClient 新增 `userInfo()` / `repoMetaOrNull(owner,name)` / `createUserRep
 export default {
   name: 'plugins',
   defaultEnabled: true,
-  // ctx = { state, store, svc, warn(msg) }；svc 可能缺服务
+  // keepOnPush?: string[]  —— 增量清理时绝不删除的分区相对路径
+  // ctx = { state, store, svc, warn(msg), remote? }；svc 可能缺服务；remote 仅 Push 的 export 阶段有（本设备命名空间视图）
   async export(ctx)     // -> { files:[{path,content:string|Buffer}], summary:object, warnings:string[] }
   async planPull(ctx, remote)  // remote = { snapshot, readJson, readText, readFile }；只读
                         // -> { actions:[{kind,title?,detail?}], summary, warnings, context }
@@ -152,7 +161,7 @@ export class SyncEngine {
 - `POST /token` `{token}` → `credentials.set('ONE_PACK_GITHUB_TOKEN', token)`；`DELETE /token` → unset
 - `POST /repo/auto` `{name?}` → `engine.autoCreateRepo()`：用已保存 token 在所属账号下创建（或复用）私有同步仓库，写回 `state.repo`；
   错误码 `NO_TOKEN` / `INVALID_REPO_NAME` / `GITHUB_UNAUTHORIZED` / `GITHUB_FORBIDDEN` / `REPO_CREATE_FAILED`
-- `POST /sync` `{direction:'push'|'pull', phase:'preview'|'execute', sections?, force?, token?}` → preview/execute 结果
+- `POST /sync` `{direction:'push'|'pull', phase:'preview'|'execute', sections?, force?, token?, ref?}` → preview/execute 结果
 - `POST /schedule` `{enabled?, time?, direction?, clearError?}` → `engine.updateSchedule()`，保存每天定时推送设置（`time` 为 `HH:MM` 本地时间）；`clearError:true` 仅清除 `lastError` 提醒（保留 `lastRunAt`，避免当天重推）；
   错误码 `INVALID_SCHEDULE`。`GET /status` 额外返回 `schedule:{enabled,time,direction,lastRunAt,lastOk,lastError}`
 - `POST /sync/start` `{direction:'push'|'pull', token, force?}` → 202 `{job}`：后台执行一次 execute（消费 preview token），立即返回任务 id
@@ -160,13 +169,16 @@ export class SyncEngine {
 - `POST /sync/discard` `{token?}` → 丢弃未执行的预览（不带 token 清空全部），返回 `{discarded}`
 - `POST /restart` → 200 `{mode:'reload'}`：客户端收到后刷新页面（One Pack 不做进程级重启）
 - `GET  /history?limit=20` → 历史
+- `GET  /history/remote?device=&limit=` → 远端本设备备份的提交列表（按历史版本恢复用）
+- `POST /sync` / `POST /sync/start` 额外接受 `ref`（commit sha，仅 pull 生效）与 `allowSecrets` 写回走 `POST /state`
 - `GET  /sections` → 分区元信息（name/defaultEnabled/已启用）
 
 ## 7. Agent 工具（Lead 接线）
 
 - `one_pack_status`（只读）：仓库、device、分区开关、最近同步、待执行 preview。
-- `one_pack_sync` `{direction, phase, sections?, force?, previewToken?}`。
-- `one_pack_setup` `{repo?, token?, branch?, sections?, createRepo?}`：写配置/凭据；`createRepo=true` 时保存 token 后自动建私有仓库。
+- `one_pack_sync` `{direction, phase, sections?, force?, previewToken?, ref?}`（ref 仅 pull）。
+- `one_pack_history` `{device?, limit?}`（只读）：列出该设备在远端的备份提交。
+- `one_pack_setup` `{repo?, token?, branch?, sections?, allowSecrets?, createRepo?}`：写配置/凭据；`createRepo=true` 时保存 token 后自动建私有仓库。
 
 ## 8. Web UI（owner: client-ui）
 

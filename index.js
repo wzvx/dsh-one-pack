@@ -5,7 +5,7 @@
 import { readFileSync } from 'node:fs';
 import { parseRepo } from './lib/cloud.mjs';
 import { OnePackError, SyncEngine } from './lib/orchestrator.mjs';
-import { SECTIONS, StateStore } from './lib/state.mjs';
+import { SECTIONS, StateStore, normalizeAllowSecrets } from './lib/state.mjs';
 import { formatBytes, nowIso } from './lib/util.mjs';
 
 export const name = 'dsh-one-pack';
@@ -26,6 +26,7 @@ const TOOL_ERROR_CODES = new Set([
   'INVALID_FILES',
   'INVALID_TOKEN',
   'INVALID_SCHEDULE',
+  'INVALID_REF',
   'JOB_NOT_FOUND',
   'INVALID_PHASE',
   'REPO_CREATE_FAILED',
@@ -38,6 +39,7 @@ const TOOL_ERROR_CODES = new Set([
   'REMOTE_AHEAD',
   'NOTHING_TO_SYNC',
   'EMPTY_REMOTE',
+  'REF_MISMATCH',
   'BAD_JSON',
   'BODY_TOO_LARGE',
 ]);
@@ -160,6 +162,10 @@ function previewText(preview) {
       lines.push(`- ${item.kind} ${item.title || item.path || ''}${item.detail ? `（${item.detail}）` : ''}`);
     }
   }
+  if (preview.direction === 'pull' && !preview.summary?.noData && !(Array.isArray(preview.items) && preview.items.length)) {
+    const skipped = Number(preview.summary?.totals?.skipped ?? 0);
+    lines.push('', skipped > 0 ? `没有需要拉取的变更（${skipped} 项内容一致，已跳过）。` : '没有需要拉取的变更。');
+  }
   lines.push(warningsText(preview.warnings));
   lines.push('', `previewToken：${preview.token}`, `有效期至：${preview.expiresAt}`);
   lines.push(
@@ -192,6 +198,21 @@ function executeText(result) {
   return lines.join('\n');
 }
 
+// 远端历史版本列表（agent 工具）：一行一条，短 sha + 时间 + 首行提交信息
+function historyText(deviceId, versions) {
+  if (!Array.isArray(versions) || versions.length === 0) {
+    return `远端没有 devices/${deviceId}/one-pack.json 的历史提交（仓库为空或该设备从未 Push）。`;
+  }
+  const lines = [`远端历史版本（devices/${deviceId}/one-pack.json，最新在前，共 ${versions.length} 条）：`, ''];
+  for (const item of versions) {
+    lines.push(
+      `- ${item.shortSha}  ${item.at || '—'}  ${item.message || '（无提交信息）'}${item.isCurrent ? '  ← 当前基线' : ''}`,
+    );
+  }
+  lines.push('', '恢复：one_pack_sync { direction: "pull", phase: "preview", ref: "<sha>" }，再用返回的 previewToken 执行。');
+  return lines.join('\n');
+}
+
 function statusText(report) {
   const lines = [
     'One Pack 状态',
@@ -200,6 +221,7 @@ function statusText(report) {
     `仓库格式：${report.repoInfo.valid ? '有效' : `无效（${report.repoInfo.reason}）`}`,
     `Token：${report.hasToken ? '已配置' : '未配置'}`,
     `分区：${report.sections.map((item) => `${item.name}=${item.enabled ? '开' : '关'}`).join(' ')}`,
+    `敏感值放行：skills=${report.allowSecrets?.skills ? '放行' : '拦截'} files=${report.allowSecrets?.files ? '放行' : '拦截'}`,
   ];
   if (report.schedule?.enabled) {
     const direction = report.schedule.direction === 'pull' ? '拉取' : '推送';
@@ -316,7 +338,7 @@ function makeTools(engine, store, ctx) {
     {
       name: 'one_pack_sync',
       description:
-        '把 DSH 环境（已装插件、设置、技能、会话、工作区文件）推送/拉取到 GitHub。支持多设备共用一个仓库：远端按 devices/<设备id>/ 命名空间互不覆盖，拉取可用 sourceDevice 选来源。两段式：先 phase=preview 拿摘要与 previewToken，再 phase=execute 带同一个 token 真正执行；执行前会自动备份。',
+        '把 DSH 环境（已装插件、设置、技能、会话、工作区文件）推送/拉取到 GitHub。支持多设备共用一个仓库：远端按 devices/<设备id>/ 命名空间互不覆盖，拉取可用 sourceDevice 选来源、用 ref 从远端历史版本（commit sha）恢复。两段式：先 phase=preview 拿摘要与 previewToken，再 phase=execute 带同一个 token 真正执行；执行前会自动备份。',
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -335,6 +357,11 @@ function makeTools(engine, store, ctx) {
             description:
               "拉取预览时选择来源设备：'self'（默认，本设备 id 的备份）、'latest'（所有设备中最近更新）、或具体设备 id；execute 阶段自动沿用预览的选择",
           },
+          ref: {
+            type: 'string',
+            description:
+              '只读：从该 commit 恢复（仅 pull 生效；先用 one_pack_history 或面板拿 sha）。preview 记住它，execute 不传则沿用；push 忽略',
+          },
           previewToken: { type: 'string', description: 'execute 阶段必须带上 preview 返回的 token' },
         },
       },
@@ -348,6 +375,7 @@ function makeTools(engine, store, ctx) {
             sections: args.sections,
             force: Boolean(args.force),
             sourceDevice: args.sourceDevice,
+            ref: args.ref,
           });
           return { text: `${previewText(preview)}\n\nTOKEN=${preview.token}`, token: preview.token };
         }
@@ -357,8 +385,31 @@ function makeTools(engine, store, ctx) {
         const result = await engine.execute(direction, {
           token: args.previewToken,
           force: Boolean(args.force),
+          ref: args.ref,
         });
         return { text: executeText(result) };
+      },
+    },
+    {
+      name: 'one_pack_history',
+      description:
+        '列出远端仓库中某设备清单（devices/<设备id>/one-pack.json）的提交历史（最新在前，含 sha/时间/信息/是否当前基线），供 one_pack_sync 的 pull ref 定点恢复。只读，不改本机也不改远端。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          device: { type: 'string', description: '设备 id；默认本设备' },
+          limit: { type: 'number', description: '最多返回条数，默认 20（上限 100）' },
+        },
+      },
+      output: toolOutput(),
+      isConcurrencySafe: () => true,
+      timeoutMs: 30000,
+      async execute(args) {
+        const current = store.read();
+        const deviceId = typeof args.device === 'string' && args.device.trim() ? args.device.trim() : current.device?.id ?? '';
+        const versions = await engine.listRemoteVersions({ device: args.device, limit: args.limit });
+        return { text: historyText(deviceId, versions) };
       },
     },
     {
@@ -383,6 +434,15 @@ function makeTools(engine, store, ctx) {
             properties: Object.fromEntries(SECTIONS.map((name) => [name, { type: 'boolean' }])),
             description: '只覆盖给出的分区开关',
           },
+          allowSecrets: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              skills: { type: 'boolean', description: 'true = 技能文件里命中疑似密钥值也照常上传（默认拦截并告警）' },
+              files: { type: 'boolean', description: 'true = 工作区文件里命中疑似密钥值也照常上传（默认拦截并告警）' },
+            },
+            description: '敏感值放行开关；默认两个分区都拦截',
+          },
         },
       },
       output: toolOutput(),
@@ -393,6 +453,7 @@ function makeTools(engine, store, ctx) {
         if ('repo' in args) patch.repo = validateRepo(args.repo);
         if ('branch' in args) patch.branch = validateBranch(args.branch);
         if ('sections' in args) patch.sections = validateSectionsPatch(args.sections);
+        if ('allowSecrets' in args) patch.allowSecrets = normalizeAllowSecrets(args.allowSecrets);
         if ('token' in args) {
           const token = sanitizeToken(args.token);
           if (!token) throw new OnePackError('INVALID_TOKEN', 'token 不合法（不能为空/含空白/超过 500 字符）');
@@ -402,6 +463,7 @@ function makeTools(engine, store, ctx) {
           ...current,
           ...patch,
           sections: { ...current.sections, ...(patch.sections ?? {}) },
+          allowSecrets: { ...current.allowSecrets, ...(patch.allowSecrets ?? {}) },
         }));
         let autoCreated = null;
         if (args.createRepo === true) {
@@ -412,6 +474,7 @@ function makeTools(engine, store, ctx) {
           'One Pack 配置已更新',
           `仓库：${current.repo || '（未配置）'} @ ${current.branch}`,
           `分区：${sectionsLine(current)}`,
+          `敏感值放行：skills=${current.allowSecrets?.skills ? '放行' : '拦截'} files=${current.allowSecrets?.files ? '放行' : '拦截'}`,
         ];
         if ('token' in args) lines.push('Token：已写入 credentials（不回显）');
         if (autoCreated) {
@@ -499,6 +562,16 @@ export function apply(ctx) {
               sendJson(res, 200, { ok: true, result: { entries: store.history(Number.isFinite(limit) ? limit : 20) } });
               return;
             }
+            // 远端历史版本（按 commit 恢复的选单）：只读 Git 提交历史，不消费 preview token。
+            if (method === 'GET' && sub === 'history/remote') {
+              const limit = Number(url.searchParams.get('limit') ?? 20);
+              const versions = await engine.listRemoteVersions({
+                device: url.searchParams.get('device'),
+                limit: Number.isFinite(limit) ? limit : 20,
+              });
+              sendJson(res, 200, { ok: true, result: { versions } });
+              return;
+            }
             if (method === 'POST' && sub === 'state') {
               const body = await readBody(req);
               const patch = {};
@@ -506,11 +579,13 @@ export function apply(ctx) {
               if ('branch' in body) patch.branch = validateBranch(body.branch);
               if ('sections' in body) patch.sections = validateSectionsPatch(body.sections);
               if ('files' in body) patch.files = validateFilesPatch(body.files);
+              if ('allowSecrets' in body) patch.allowSecrets = normalizeAllowSecrets(body.allowSecrets);
               const next = store.update((current) => ({
                 ...current,
                 ...patch,
                 sections: { ...current.sections, ...(patch.sections ?? {}) },
                 files: { ...current.files, ...(patch.files ?? {}) },
+                allowSecrets: { ...current.allowSecrets, ...(patch.allowSecrets ?? {}) },
               }));
               sendJson(res, 200, {
                 ok: true,
@@ -519,6 +594,7 @@ export function apply(ctx) {
                   branch: next.branch,
                   sections: next.sections,
                   files: next.files,
+                  allowSecrets: next.allowSecrets,
                   device: next.device,
                 },
               });
@@ -575,6 +651,7 @@ export function apply(ctx) {
                   sections: body.sections,
                   force: Boolean(body.force),
                   sourceDevice: body.sourceDevice,
+                  ref: body.ref,
                 });
                 sendJson(res, 200, { ok: true, result: preview });
                 return;
@@ -583,6 +660,7 @@ export function apply(ctx) {
                 const result = await engine.execute(body.direction, {
                   token: body.previewToken ?? body.token,
                   force: Boolean(body.force),
+                  ref: body.ref,
                 });
                 sendJson(res, 200, { ok: true, result });
                 return;
@@ -598,6 +676,7 @@ export function apply(ctx) {
               const job = engine.startJob(body.direction, {
                 token: body.previewToken ?? body.token,
                 force: Boolean(body.force),
+                ref: body.ref,
               });
               sendJson(res, 202, { ok: true, result: { job } });
               return;

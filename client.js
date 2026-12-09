@@ -63,7 +63,7 @@ window.__ModuleLoader__.load({
     const ZH = {
       nav: 'One Pack',
       title: 'One Pack',
-      subtitle: '把插件、设置、技能、会话打包同步到 GitHub，换机一键还原。',
+      subtitle: '把插件、设置、技能、会话打包同步到 GitHub；每台设备独立备份，换机可任选来源一键还原。',
       refresh: '刷新',
       refreshBusy: '刷新中…',
       retry: '重试',
@@ -221,6 +221,8 @@ window.__ModuleLoader__.load({
       remoteAheadHint: '远端比本机更新，已按强制模式重新生成计划，请确认后再次执行。',
       restartRequired: '部分更改（如拉取的会话）需刷新界面或重启 DSH 才会生效。',
       previewEmptyPlan: '这次没有需要同步的内容。',
+      previewNothingToPull: '本机与拉取来源内容一致，无需拉取。',
+      previewSkippedHint: '另有 {n} 项内容一致，已跳过。',
 
       historyTitle: '最近历史',
       historyHint: '最多显示最近 10 条',
@@ -235,7 +237,10 @@ window.__ModuleLoader__.load({
       historyError: '错误',
       pullSourceLabel: '拉取来源',
       pullSourceSelf: '本设备',
+      pullSourceSelfNamed: '本设备（{name}）',
       pullSourceLatest: '最新备份（所有设备）',
+      pullVersionLabel: '备份版本',
+      pullVersionLatest: '最新（默认）',
       historyDeviceName: '设备 {name}',
       historySourceName: '来源 {name}',
 
@@ -243,6 +248,7 @@ window.__ModuleLoader__.load({
       kindUpdate: '更新',
       kindDelete: '删除',
       kindSkip: '跳过',
+      kindImport: '补挂',
       kindOther: '条目',
 
       errBadResponse: '响应格式不正确',
@@ -284,7 +290,7 @@ window.__ModuleLoader__.load({
     const EN = {
       nav: 'One Pack',
       title: 'One Pack',
-      subtitle: 'Pack plugins, settings, skills and sessions into GitHub, then restore them anywhere.',
+      subtitle: 'Pack plugins, settings, skills and sessions into GitHub; every device keeps its own backup, restore from any source.',
       refresh: 'Refresh',
       refreshBusy: 'Refreshing…',
       retry: 'Retry',
@@ -442,6 +448,8 @@ window.__ModuleLoader__.load({
       remoteAheadHint: 'The remote is ahead; the plan was rebuilt in force mode, please confirm and execute again.',
       restartRequired: 'Some changes (e.g. pulled sessions) take effect after reloading the UI or restarting DSH.',
       previewEmptyPlan: 'Nothing needs to be synced this time.',
+      previewNothingToPull: 'Local content already matches the pull source; nothing to pull.',
+      previewSkippedHint: '{n} unchanged item(s) were skipped.',
 
       historyTitle: 'Recent history',
       historyHint: 'Latest 10 runs',
@@ -456,7 +464,10 @@ window.__ModuleLoader__.load({
       historyError: 'Error',
       pullSourceLabel: 'Pull source',
       pullSourceSelf: 'This device',
+      pullSourceSelfNamed: 'This device ({name})',
       pullSourceLatest: 'Latest backup (any device)',
+      pullVersionLabel: 'Backup revision',
+      pullVersionLatest: 'Latest (default)',
       historyDeviceName: 'device {name}',
       historySourceName: 'from {name}',
 
@@ -464,6 +475,7 @@ window.__ModuleLoader__.load({
       kindUpdate: 'Updated',
       kindDelete: 'Deleted',
       kindSkip: 'Skipped',
+      kindImport: 'Attach',
       kindOther: 'Item',
 
       errBadResponse: 'Unexpected response format',
@@ -1012,6 +1024,7 @@ window.__ModuleLoader__.load({
       if (kind === 'update') return t('kindUpdate')
       if (kind === 'delete') return t('kindDelete')
       if (kind === 'skip') return t('kindSkip')
+      if (kind === 'import') return t('kindImport')
       return t('kindOther')
     }
 
@@ -1020,6 +1033,7 @@ window.__ModuleLoader__.load({
       if (kind === 'delete') return 'error'
       if (kind === 'update') return 'brand'
       if (kind === 'skip') return 'idle'
+      if (kind === 'import') return 'brand'
       return ''
     }
 
@@ -1053,6 +1067,7 @@ window.__ModuleLoader__.load({
       if (/delete|remove|unlink/.test(value)) return 'delete'
       if (/update|modif|edit|overwrite|write|change/.test(value)) return 'update'
       if (/skip|unchanged|noop|no-op/.test(value)) return 'skip'
+      if (/import|attach|mount/.test(value)) return 'import'
       return ''
     }
 
@@ -1076,8 +1091,11 @@ window.__ModuleLoader__.load({
         if (size != null && isFinite(Number(size))) detail = formatBytes(Number(size))
         else if (entry.detail) detail = String(entry.detail)
         else if (entry.reason) detail = String(entry.reason)
+        const kind = mapKind(entry.kind || entry.action || entry.op || entry.type || entry.operation)
+        // 内容一致的 skip 行不进明细（后端已过滤；这里兜底旧版服务）
+        if (kind === 'skip') continue
         out.push({
-          kind: mapKind(entry.kind || entry.action || entry.op || entry.type || entry.operation),
+          kind: kind,
           path: String(path),
           detail: detail,
         })
@@ -1212,6 +1230,8 @@ window.__ModuleLoader__.load({
         warnings: normalizeWarnings(src.warnings || data.warnings),
         items: normalizeItems(src.items || data.items),
         sourceDeviceId: asText(src.sourceDeviceId),
+        ref: asText(src.ref || (src.summary && src.summary.ref)),
+        versions: Array.isArray(src.versions) ? src.versions : [],
       }
     }
 
@@ -1844,6 +1864,7 @@ window.__ModuleLoader__.load({
       const isPush = state.direction === 'push'
       const items = preview.items
       const warnings = preview.warnings
+      const skippedCount = Number(preview.summary && preview.summary.totals && preview.summary.totals.skipped) || 0
       const tiles = buildPreviewTiles(t, preview)
       const showForce = warnings.length > 0 || state.errorCode === 'REMOTE_AHEAD' || !!state.force
       const dialogRef = useRef(null)
@@ -1893,19 +1914,49 @@ window.__ModuleLoader__.load({
         : null
 
       const sourceDevices = preview.summary && Array.isArray(preview.summary.devices) ? preview.summary.devices : []
+      // 「本设备」与远端设备列表里的本机条目是同一来源：合并成一项，避免重复显示
+      const selfId = props.selfDevice && props.selfDevice.id ? String(props.selfDevice.id) : ''
+      const selfRemote = selfId ? sourceDevices.find((device) => device && device.id === selfId) : null
+      const otherDevices = selfId ? sourceDevices.filter((device) => !device || device.id !== selfId) : sourceDevices
+      const selfName = (selfRemote && selfRemote.name)
+        || (props.selfDevice && (props.selfDevice.name || props.selfDevice.id))
+        || ''
+      let selfLabel = selfName ? t('pullSourceSelfNamed', { name: selfName }) : t('pullSourceSelf')
+      if (selfRemote && selfRemote.updatedAt) selfLabel += ' · ' + relativeTime(t, selfRemote.updatedAt)
+      // 服务端会把 'self' 解析成真实设备 id 回传；这里归一化为 'self'，让合并后的本机项保持选中
+      const selectedSource = preview.sourceDeviceId && preview.sourceDeviceId !== selfId ? preview.sourceDeviceId : 'self'
       const sourceBlock = !isPush && sourceDevices.length > 0 && typeof props.onSelectSource === 'function'
         ? h('div', { className: 'op-field' },
             h('span', { className: 'op-label' }, t('pullSourceLabel')),
             h('select', {
               className: 'op-select',
-              value: preview.sourceDeviceId || 'self',
+              value: selectedSource,
               disabled: state.busy,
               onChange: (event) => props.onSelectSource(event.currentTarget.value),
             },
-              h('option', { value: 'self' }, t('pullSourceSelf')),
-              h('option', { value: 'latest' }, t('pullSourceLatest')),
-              sourceDevices.map((device, index) => h('option', { key: device.id || String(index), value: device.id },
+              h('option', { value: 'self' }, selfLabel),
+              otherDevices.length > 0 ? h('option', { value: 'latest' }, t('pullSourceLatest')) : null,
+              otherDevices.map((device, index) => h('option', { key: device.id || String(index), value: device.id },
                 (device.name || String(device.id || '').slice(0, 8)) + ' · ' + relativeTime(t, device.updatedAt)))))
+        : null
+
+      // 备份版本：拿到两个以上历史提交才给选择器；选中后按该 commit 重新预览（token 已记住 ref）
+      const versions = Array.isArray(preview.versions) ? preview.versions : []
+      const versionBlock = !isPush && versions.length > 1 && typeof props.onSelectVersion === 'function'
+        ? h('div', { className: 'op-field' },
+            h('span', { className: 'op-label' }, t('pullVersionLabel')),
+            h('select', {
+              className: 'op-select',
+              value: preview.ref || 'latest',
+              disabled: state.busy,
+              onChange: (event) => props.onSelectVersion(event.currentTarget.value),
+            },
+              h('option', { value: 'latest' }, t('pullVersionLatest')),
+              versions.map((version, index) => h('option', {
+                key: version.sha || String(index),
+                value: version.sha,
+              }, String(version.shortSha || version.sha || '').slice(0, 7) + ' · ' + relativeTime(t, version.at))))
+        )
         : null
 
       const expiryBlock = preview.expiresAt
@@ -1948,9 +1999,11 @@ window.__ModuleLoader__.load({
             h('span', { className: 'op-metric-k' }, tile.label)))) : null,
         tokenBlock,
         sourceBlock,
+        versionBlock,
         h('div', { className: 'op-field' },
           h('span', { className: 'op-label' }, t('previewItems') + (items.length > 0 ? ' · ' + items.length : '')),
           itemRows),
+        skippedCount > 0 ? h('div', { className: 'op-hint' }, t('previewSkippedHint', { n: skippedCount })) : null,
         warnBlock,
         errorBlock,
         expiryBlock),
@@ -2168,15 +2221,38 @@ window.__ModuleLoader__.load({
         }
       }
 
-      async function runPreview(direction, sourceDevice) {
+      async function runPreview(direction, sourceDevice, ref) {
         if (previewBusy) return
         setPreviewBusy(direction)
         setSyncError(null)
         try {
           const previewBody = { direction: direction, phase: 'preview' }
           if (typeof sourceDevice === 'string' && sourceDevice) previewBody.sourceDevice = sourceDevice
+          if (direction === 'pull' && typeof ref === 'string' && ref) previewBody.ref = ref
           const raw = await api('sync', { method: 'POST', body: previewBody }, t)
           const preview = normalizePreview(raw, direction)
+          // 备份版本列表：误同步时可以从任意一次历史备份拉回；取不到不影响主流程。
+          preview.versions = []
+          if (direction === 'pull') {
+            try {
+              const remote = await api('history/remote?limit=20', { method: 'GET' }, t)
+              preview.versions = remote && Array.isArray(remote.versions) ? remote.versions : []
+            } catch (versionError) {
+              preview.versions = []
+            }
+          }
+          const summary = preview.summary || {}
+          const hasItems = Array.isArray(preview.items) && preview.items.length > 0
+          const hasWarnings = Array.isArray(preview.warnings) && preview.warnings.length > 0
+          // 拉取计划里没有任何可执行动作（全是内容一致的跳过项）：直接丢弃计划，只提示。
+          if (direction === 'pull' && !hasItems && !hasWarnings && summary.noData !== true) {
+            await discardPendingPreview(preview.token)
+            const skipped = Number(summary.totals && summary.totals.skipped) || 0
+            let text = t('previewNothingToPull')
+            if (skipped > 0) text += ' · ' + t('previewSkippedHint', { n: skipped })
+            pushToast('success', text)
+            return
+          }
           setDialog({ direction: direction, preview: preview, force: false, busy: false, error: null, errorCode: null })
         } catch (error) {
           setSyncError({
@@ -2412,10 +2488,15 @@ window.__ModuleLoader__.load({
         dialog ? h(PreviewDialog, {
           t: t,
           state: dialog,
+          selfDevice: data && data.device ? data.device : null,
           onClose: closeDialog,
           onToggleForce: toggleForce,
           onConfirm: () => { void confirmExecute() },
           onSelectSource: (value) => { void runPreview('pull', value) },
+          onSelectVersion: (value) => {
+            const keepSource = dialog.preview && dialog.preview.sourceDeviceId ? dialog.preview.sourceDeviceId : ''
+            void runPreview('pull', keepSource, value === 'latest' ? '' : value)
+          },
           onRebuild: () => {
             const direction = dialog.direction
             setDialog(null)

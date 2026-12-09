@@ -76,7 +76,7 @@ test('apply() wires the HTTP API and agent tools', async () => {
     assert.equal(routes[0].kind, 'prefix')
     assert.deepEqual(
       tools.map((tool) => tool.name).sort(),
-      ['one_pack_setup', 'one_pack_status', 'one_pack_sync'],
+      ['one_pack_history', 'one_pack_setup', 'one_pack_status', 'one_pack_sync'],
     )
     for (const tool of tools) {
       assert.equal(typeof tool.execute, 'function')

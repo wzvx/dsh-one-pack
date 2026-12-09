@@ -140,15 +140,17 @@ function makeRegistry(initial = []) {
     id: `ws-${w.path}`,
     path: w.path,
     title: w.title ?? null,
+    sessionIds: [...(w.sessionIds ?? [])],
     async attachSession(id) {
       calls.attach.push(id);
+      this.sessionIds.push(id);
     },
   }));
   return {
     calls,
     workspaces,
     list() {
-      return workspaces.map(({ id, path, title }) => ({ id, path, title }));
+      return workspaces.map(({ id, path, title, sessionIds }) => ({ id, path, title, sessionIds }));
     },
     async resolveByPath(path) {
       calls.resolve.push(path);
@@ -160,8 +162,10 @@ function makeRegistry(initial = []) {
         id: `ws-${path}-${workspaces.length}`,
         path,
         title,
+        sessionIds: [],
         async attachSession(id) {
           calls.attach.push(id);
+          this.sessionIds.push(id);
         },
       };
       workspaces.push(ws);
@@ -727,5 +731,56 @@ test('已归档会话不参与同步：export 跳过、planPull 跳过', async (
     assert.equal(plan.summary.archived, 1);
     assert.equal(plan.summary.write, 0);
     assert.deepEqual(plan.actions, []);
+  });
+
+  test('planPull：skip 行按挂载状态区分展示 kind（已挂载 skip / 未挂载 import）', async () => {
+    await withDshHome(async (dsh) => {
+      const cwd = join(dsh, 'ws-kind');
+      mkdirSync(cwd, { recursive: true });
+      const project = projectKey(cwd);
+      const e1 = line('user/message', { text: 'kind-body' });
+
+      // 两个会话本地 body 都与远端一致 -> 都是 skip；sess-att 已挂载，sess-new 未挂载
+      const localA = makeSession({ id: 'sess-att', cwd, frames: [e1] });
+      writeLocalSession(dsh, cwd, 'sess-att', localA);
+      const localB = makeSession({ id: 'sess-new', cwd, frames: [e1] });
+      writeLocalSession(dsh, cwd, 'sess-new', localB);
+      const index = {
+        schema: 1,
+        updatedAt: '2026-01-03T00:00:00.000Z',
+        device: { id: 'dev-remote', name: 'remote-host', platform: 'darwin' },
+        projects: { [project]: { originalCwd: cwd, title: 'Kind' } },
+        sessions: {
+          'sess-att': { project, title: 'Att', bodySha: sha256(sessionBody(localA)), bytes: localA.length, updatedAt: '2026-01-03T00:00:00.000Z' },
+          'sess-new': { project, title: 'New', bodySha: sha256(sessionBody(localB)), bytes: localB.length, updatedAt: '2026-01-03T00:00:00.000Z' },
+        },
+        attachments: {},
+      };
+      const remote = mockRemote([
+        { path: INDEX_PATH, content: JSON.stringify(index) },
+        { path: `sessions/${project}/sess-att.jsonl.zstd`, content: localA },
+        { path: `sessions/${project}/sess-new.jsonl.zstd`, content: localB },
+      ]);
+
+      const registry = makeRegistry([{ path: cwd, title: 'Kind', sessionIds: ['sess-att'] }]);
+      const plan = await planPull(makeCtx(registry), remote);
+      const rowA = plan.actions.find((a) => a.title === 'Att');
+      const rowB = plan.actions.find((a) => a.title === 'New');
+      assert.ok(rowA && rowB, '两条 skip 行都应存在');
+      assert.equal(rowA.kind, 'skip', '已挂载的一致会话保持 skip（预览明细会过滤掉）');
+      assert.equal(rowB.kind, 'attach', '未挂载的一致会话标成 attach，补挂动作要留在明细里可确认');
+      assert.ok(rowB.detail.includes('补挂工作区'), 'import 行应注明补挂动作');
+      assert.equal(plan.summary.skip, 2, '统计口径不变');
+      assert.equal(plan.summary.import, 2);
+      const itemA = plan.context.items.find((i) => i.id === 'sess-att');
+      const itemB = plan.context.items.find((i) => i.id === 'sess-new');
+      assert.equal(itemA.action, 'skip', '展示 kind 不改变落地语义');
+      assert.equal(itemB.action, 'skip');
+
+      // registry 不可用时不强制补挂：保持 skip
+      const ctxNoRegistry = { ...makeCtx(registry), svc: {} };
+      const plan2 = await planPull(ctxNoRegistry, remote);
+      assert.equal(plan2.actions.find((a) => a.title === 'New').kind, 'skip', '无 registry 时视为已挂载，不制造伪 import');
+    });
   });
 });

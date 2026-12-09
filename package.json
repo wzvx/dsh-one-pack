@@ -1,6 +1,6 @@
 {
   "name": "dsh-one-pack",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "description": "One Pack：把一个 DSH 环境的插件、设置、技能、会话打包同步到 GitHub，换机/换 profile 一键还原。",
   "type": "module",
   "license": "MIT",

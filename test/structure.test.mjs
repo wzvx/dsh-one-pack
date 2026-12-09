@@ -165,3 +165,22 @@ test('vendored files carry the MIT attribution', () => {
     assert.match(read(`lib/vendor/${file}`), /MIT/i, `${file} must carry a license header`)
   }
 })
+
+test('pull source dropdown merges the local device; subtitle sells the multi-device story', () => {
+  const src = read('client.js')
+  // zh 字典、en 字典与实际使用都要出现，缺一不可
+  const hits = src.split('pullSourceSelfNamed').length - 1
+  assert.ok(hits >= 3, `pullSourceSelfNamed must exist in ZH dict, EN dict and be rendered (got ${hits})`)
+  // 多设备亮点只由副标题承载；同步列不再另加提示行（会把左列分区拉散）
+  assert.ok(src.includes('每台设备独立备份，换机可任选来源一键还原'), 'zh subtitle must carry the multi-device story')
+  assert.ok(src.includes('every device keeps its own backup, restore from any source'), 'en subtitle must carry the multi-device story')
+  assert.ok(!src.includes('multiDeviceHint'), 'sync-column hint must stay removed; subtitle alone sells multi-device')
+  // 设备列表必须剔除本机条目，避免「本设备」与本机设备名两行重复
+  assert.match(src, /device\.id !== selfId/, 'pull source options must filter out the local device')
+  assert.match(src, /preview\.sourceDeviceId !== selfId/, 'select value must normalize the resolved local device id back to self')
+  assert.match(src, /selfDevice: data && data\.device/, 'PreviewDialog must receive the local device from status')
+  // 0.6.0：按历史版本恢复的选择器（zh/en 字典 + 渲染 + runPreview 传 ref）缺一不可
+  assert.ok(src.split('pullVersionLabel').length - 1 >= 3, 'pullVersionLabel must exist in both dicts and be rendered')
+  assert.match(src, /async function runPreview\(direction, sourceDevice, ref\)/, 'runPreview must accept a ref argument')
+  assert.match(src, /api\('history\/remote\?limit=20'/, 'pull preview must load remote backup revisions')
+})

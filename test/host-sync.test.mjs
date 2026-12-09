@@ -19,6 +19,7 @@ import pluginsSection from '../lib/sections/plugins.mjs';
 import settingsSection from '../lib/sections/settings.mjs';
 import skillsSection from '../lib/sections/skills.mjs';
 import filesSection from '../lib/sections/files.mjs';
+import { SyncEngine, SECTION_MODULES } from '../lib/orchestrator.mjs';
 
 // ---------- 工具 ----------
 
@@ -532,4 +533,177 @@ test('files section：未登记目录时导出为空并给出 warning', async (t
   const exported = await filesSection.export({ state: { device, files: { paths: [] } }, svc: {} });
   assert.deepEqual(exported.files, []);
   assert.equal(exported.warnings.length, 1);
+});
+
+// ---------- 编排层：拉取预览明细的 skip 过滤 ----------
+
+test('SyncEngine.preview(pull)：明细剔除 skip 行并统计 totals.skipped', async () => {
+  const state = {
+    schema: 1,
+    device: { id: 'dev-unit', name: 'UNIT', platform: 'win32' },
+    repo: 'octo/unit',
+    branch: 'main',
+    files: { paths: [] },
+    sections: { plugins: false, settings: false, skills: false, sessions: true, files: false },
+    schedule: { enabled: false, time: '09:00' },
+    lastSync: null,
+    remote: null,
+  };
+  const store = {
+    read: () => state,
+    update: (patch) => Object.assign(state, patch),
+  };
+  const svc = { credentials: { async resolve() { return { value: 'tok' }; } } };
+  const cloud = {
+    async state() {
+      return {
+        empty: false,
+        commitSha: 'c0ffee',
+        files: new Map([
+          ['devices/dev-unit/one-pack.json', {}],
+          ['devices/dev-unit/sessions/sess-a.jsonl.zstd', {}],
+        ]),
+      };
+    },
+    async readJson(path) {
+      if (path === 'one-pack.json') {
+        return { schema: 2, devices: { 'dev-unit': { name: 'UNIT', platform: 'win32', updatedAt: '2026-12-01T00:00:00Z' } } };
+      }
+      return null;
+    },
+    async readText() { return null; },
+    async readFile() { return null; },
+  };
+  const real = SECTION_MODULES.get('sessions');
+  SECTION_MODULES.set('sessions', {
+    planPull: async () => ({
+      files: [],
+      warnings: [],
+      summary: { write: 1, skip: 1, fork: 0, blocked: 0, import: 1, archived: 0, attachments: 0, items: 3, bytes: 10 },
+      actions: [
+        { kind: 'skip', title: '会话甲', detail: '内容一致 · → D:/work/api' },
+        { kind: 'attach', title: '会话乙', detail: '内容一致 · → D:/work/api · 补挂工作区' },
+        { kind: 'write', title: '会话丙', detail: '远端无匹配 · → D:/work/api · 2 KB' },
+      ],
+      context: { items: [] },
+    }),
+    applyPull: async () => ({ applied: {}, context: {} }),
+  });
+  try {
+    const engine = new SyncEngine({ store, svc, cloudFactory: () => cloud });
+    const preview = await engine.preview('pull');
+    assert.deepEqual(preview.items.map((i) => i.kind), ['attach', 'write'], 'skip 行不进明细，attach/write 保留');
+    assert.equal(preview.summary.totals.skipped, 1, 'skip 行数单独统计');
+    assert.equal(preview.summary.totals.files, 2, '来源命名空间文件数');
+    assert.equal(preview.summary.sections.sessions.actionCount, 3, 'section 统计仍含 skip');
+    assert.equal(preview.direction, 'pull');
+  } finally {
+    SECTION_MODULES.set('sessions', real);
+  }
+});
+
+// ---------- 远端历史版本（按 commit 恢复：listCommits / state({ref})） ----------
+
+test('GitHubClient.listCommits：拼装 /commits?sha=&path=&per_page= 并归一化字段', async () => {
+  const { GitHubClient } = await import('../lib/vendor/github.mjs');
+  const urls = [];
+  const previous = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    urls.push(String(url));
+    return {
+      ok: true,
+      status: 200,
+      headers: { get: () => 'application/json' },
+      json: async () => [
+        { sha: 'c1', commit: { message: 'one-pack: push A', author: { date: '2026-01-02T00:00:00Z', name: 'u1' } } },
+        { sha: 'c2', commit: {} },
+        { noCommit: true },
+      ],
+    };
+  };
+  try {
+    const gh = new GitHubClient({ token: 't', repo: 'owner/repo', branch: 'main' });
+    const rows = await gh.listCommits({ path: 'devices/dev-1/one-pack.json', limit: 5 });
+    assert.equal(urls.length, 1);
+    const u = new URL(urls[0]);
+    assert.equal(u.origin + u.pathname, 'https://api.github.com/repos/owner/repo/commits');
+    assert.equal(u.searchParams.get('sha'), 'main');
+    assert.equal(u.searchParams.get('path'), 'devices/dev-1/one-pack.json');
+    assert.equal(u.searchParams.get('per_page'), '5');
+    assert.deepEqual(rows, [
+      { sha: 'c1', message: 'one-pack: push A', date: '2026-01-02T00:00:00Z', authorName: 'u1' },
+      { sha: 'c2', message: '', date: '', authorName: '' },
+    ]);
+  } finally {
+    globalThis.fetch = previous;
+  }
+});
+
+test('GitHubClient.listCommits：空仓库（404/409）返回 []；其它状态仍抛错', async () => {
+  const { GitHubClient } = await import('../lib/vendor/github.mjs');
+  const previous = globalThis.fetch;
+  try {
+    for (const status of [404, 409]) {
+      globalThis.fetch = async () => ({
+        ok: false,
+        status,
+        headers: { get: () => 'application/json' },
+        json: async () => ({ message: 'Reference cannot be found' }),
+      });
+      const gh = new GitHubClient({ token: 't', repo: 'owner/repo' });
+      assert.deepEqual(await gh.listCommits({ path: 'devices/x/one-pack.json' }), []);
+    }
+    globalThis.fetch = async () => ({
+      ok: false,
+      status: 401,
+      headers: { get: () => 'application/json' },
+      json: async () => ({ message: 'Bad credentials' }),
+    });
+    const gh = new GitHubClient({ token: 't', repo: 'owner/repo' });
+    await assert.rejects(() => gh.listCommits({ path: 'devices/x/one-pack.json' }), (err) => err.status === 401);
+  } finally {
+    globalThis.fetch = previous;
+  }
+});
+
+test('CloudRepo.state({ref}) 走 getCommit/getTree 定点读；不传 ref 仍走分支 listFiles', async () => {
+  const calls = [];
+  const client = {
+    async listFiles() {
+      calls.push('listFiles');
+      return { empty: false, commitSha: 'head-commit', treeSha: 'head-tree', map: new Map([['a.txt', { sha: 'a', size: 1 }]]) };
+    },
+    async getRef() { calls.push('getRef'); throw new Error('定点读不该走分支 ref'); },
+    async getCommit(sha) { calls.push(`getCommit:${sha}`); return { sha, tree: { sha: 'hist-tree' } }; },
+    async getTree(sha, recursive) {
+      calls.push(`getTree:${sha}:${recursive}`);
+      return { truncated: false, tree: [{ path: 'devices/dev-1/one-pack.json', type: 'blob', sha: 'hist-blob', size: 2 }] };
+    },
+  };
+  const cloud = new CloudRepo({ repo: 'owner/repo', client });
+
+  const head = await cloud.state();
+  assert.deepEqual(calls, ['listFiles']);
+  assert.equal(head.commitSha, 'head-commit');
+
+  calls.length = 0;
+  const hist = await cloud.state({ ref: 'ab12cd34' });
+  assert.deepEqual(calls, ['getCommit:ab12cd34', 'getTree:hist-tree:true']);
+  assert.equal(hist.commitSha, 'ab12cd34');
+  assert.equal(hist.treeSha, 'hist-tree');
+  assert.equal(hist.empty, false);
+  assert.equal(hist.files.get('devices/dev-1/one-pack.json').sha, 'hist-blob');
+  assert.equal(cloud.snapshot, hist);
+});
+
+test('CloudRepo.listCommits 透传底层 client；client 不支持时返回 []', async () => {
+  let seen = null;
+  const withHistory = new CloudRepo({
+    repo: 'o/r',
+    client: { async listCommits(opts) { seen = opts; return [{ sha: 'x' }]; } },
+  });
+  assert.equal((await withHistory.listCommits({ path: 'p', limit: 3 })).length, 1);
+  assert.deepEqual(seen, { path: 'p', limit: 3 });
+  const bare = new CloudRepo({ repo: 'o/r', client: {} });
+  assert.deepEqual(await bare.listCommits({ path: 'p' }), []);
 });
