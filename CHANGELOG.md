@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.1
+
+- **拉取不再有「强制覆盖」选项**：`force` 只服务于 push 对远端的保护（远端比上次同步新、大删除护栏）。拉取本来就不做强制覆盖，预览却会因为随便一条告警就显示「强制执行（忽略远端领先警告）」勾选项——勾了也不生效。现在 pull 的预览/执行一律忽略 `force`，面板只在 push 时显示该勾选项、也不再向服务端发送 `force`；`one_pack_sync` 的参数说明注明「仅 push 生效，pull 忽略」。
+- 测试：`integration.test.mjs` 断言 pull 预览传 `force` 仍按非强制计划生成、执行同样忽略；`structure.test.mjs` 静态锁定拉取对话框不出现强制覆盖选项。
+
 ## 0.6.0
 
 从 [xiajiajun516/dsh-config-manager](https://github.com/xiajiajun516/dsh-config-manager) 对标借来的六道数据完整性与可恢复性护栏；远端布局向后兼容，旧版本 One Pack 拉新备份不受影响。

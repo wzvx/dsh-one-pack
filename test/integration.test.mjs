@@ -421,6 +421,14 @@ test('pull from an empty or unmatched remote previews no-data instead of crashin
     assert.equal(previewEmpty.summary.noData, true)
     assert.deepEqual(previewEmpty.summary.devices, [])
     assert.ok(previewEmpty.warnings.some((item) => item.code === 'EMPTY_REMOTE'))
+    // 拉取没有强制覆盖：预览与执行都忽略 force（只有 push 需要强制确认）
+    const previewForced = await engineC.preview('pull', { force: true })
+    assert.equal(previewForced.force, false, 'pull must ignore force at preview time')
+    await assert.rejects(
+      () => engineC.execute('pull', { token: previewForced.token, force: true }),
+      (err) => err && err.code === 'EMPTY_REMOTE',
+      'pull must ignore force at execute time',
+    )
     await assert.rejects(
       () => engineC.execute('pull', { token: previewEmpty.token }),
       (err) => err && err.code === 'EMPTY_REMOTE',

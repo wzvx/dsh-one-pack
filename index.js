@@ -351,7 +351,7 @@ function makeTools(engine, store, ctx) {
             items: { type: 'string', enum: [...SECTIONS] },
             description: '只处理这些分区；默认使用已启用的分区',
           },
-          force: { type: 'boolean', description: '覆盖远端已被其他设备更新/会话分叉时的保护，默认 false' },
+          force: { type: 'boolean', description: '覆盖远端已被其他设备更新/会话分叉时的保护，默认 false；仅 push 生效，pull 忽略' },
           sourceDevice: {
             type: 'string',
             description:

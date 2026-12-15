@@ -1866,7 +1866,8 @@ window.__ModuleLoader__.load({
       const warnings = preview.warnings
       const skippedCount = Number(preview.summary && preview.summary.totals && preview.summary.totals.skipped) || 0
       const tiles = buildPreviewTiles(t, preview)
-      const showForce = warnings.length > 0 || state.errorCode === 'REMOTE_AHEAD' || !!state.force
+      // 强制覆盖只对 push（覆盖远端已被其他设备更新的备份）有意义；拉取永远不提供这个选项。
+      const showForce = isPush && (warnings.length > 0 || state.errorCode === 'REMOTE_AHEAD' || !!state.force)
       const dialogRef = useRef(null)
 
       useEffect(() => {
@@ -2304,7 +2305,7 @@ window.__ModuleLoader__.load({
         try {
           // 执行放到宿主后台任务：界面立即恢复可用，通过轮询拿结果。
           const body = { direction: direction, token: previewToken }
-          if (force) body.force = true
+          if (force && direction === 'push') body.force = true
           const started = await api('sync/start', { method: 'POST', body: body }, t)
           const startedJob = started && started.job ? started.job : started
           const jobId = startedJob && startedJob.id ? startedJob.id : ''
@@ -2316,7 +2317,7 @@ window.__ModuleLoader__.load({
           void pollJob(jobId, direction)
         } catch (error) {
           const code = error && error.code ? error.code : ''
-          if (code === 'REMOTE_AHEAD') {
+          if (code === 'REMOTE_AHEAD' && direction === 'push') {
             // The preview token is single-use, so recover by building a forced plan
             // and asking the user to confirm that one instead of retrying blindly.
             try {

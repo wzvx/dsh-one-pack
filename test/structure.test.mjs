@@ -184,3 +184,12 @@ test('pull source dropdown merges the local device; subtitle sells the multi-dev
   assert.match(src, /async function runPreview\(direction, sourceDevice, ref\)/, 'runPreview must accept a ref argument')
   assert.match(src, /api\('history\/remote\?limit=20'/, 'pull preview must load remote backup revisions')
 })
+
+test('pull preview never offers the force-overwrite option', () => {
+  const src = read('client.js')
+  // 强制覆盖只服务于 push（远端比上次同步新、大删除护栏）；拉取本来不做强制覆盖，
+  // 所以拉取对话框里不能再出现「强制执行」勾选项，也不能把 force 发给服务端。
+  assert.match(src, /const showForce = isPush && \(/, 'force checkbox must be push-only')
+  assert.match(src, /if \(force && direction === 'push'\) body\.force = true/, 'pull must never send force')
+  assert.match(src, /if \(code === 'REMOTE_AHEAD' && direction === 'push'\)/, 'REMOTE_AHEAD recovery must be push-only')
+})
