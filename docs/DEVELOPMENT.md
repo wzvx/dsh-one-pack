@@ -13,7 +13,7 @@
 | GitHub Release | [v0.7.0](https://github.com/wzvx/dsh-one-pack/releases/tag/v0.7.0) |
 | 本地 DSH | 以 `link:` 方式安装在 `desktop` profile，改完代码用 `plugin_manager set_bundle` 关再开即可重载 |
 | 测试 | `npm test` → 181/181 通过（纯离线，`node --test test/*.test.mjs` 同） |
-| 发布门禁 | `publish_gate` 0 error（仅 `unscoped-name` info）；npm 0.7.0 shasum `6e667fe…`、626 kB、33 files，与本地一致 |
+| 发布门禁 | 发布提交 `2f51804` 上 `publish_gate` 0 error（仅 `unscoped-name` info）；npm 0.7.0 shasum `6e667fe…`、626 kB、33 files，与本地一致；发布后 HEAD 前移（docs 提交），重跑门禁报 `version-taken` / `git-tag-elsewhere` 属已发布后的预期结果 |
 | 插件市场 | 已收录（`wzvx/dsh-one-pack`，category: tools）；本次描述更新 PR [#23576](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin/pull/23576)（open，待合并），不新增条目 |
 
 ## 2. 架构地图
