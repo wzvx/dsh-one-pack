@@ -179,7 +179,6 @@ function makeCtx(registry = makeRegistry()) {
     state: {
       schema: 1,
       device: { id: 'dev-test', name: 'test-host', platform: 'win32' },
-      files: { paths: [] },
       sections: { sessions: true },
     },
     svc: { workspaceRegistry: registry },

@@ -138,10 +138,12 @@ test('required libraries are present', () => {
     'lib/orchestrator.mjs',
     'lib/cloud.mjs',
     'lib/sessions.mjs',
+    'lib/backups.mjs',
+    'lib/baseline.mjs',
+    'lib/rollback.mjs',
     'lib/sections/plugins.mjs',
     'lib/sections/settings.mjs',
     'lib/sections/skills.mjs',
-    'lib/sections/files.mjs',
     'lib/vendor/github.mjs',
     'lib/vendor/guard.mjs',
     'lib/vendor/folders.mjs',
@@ -155,6 +157,15 @@ test('required libraries are present', () => {
   for (const rel of required) {
     assert.ok(existsSync(join(ROOT, rel)), `${rel} missing`)
     assert.ok(statSync(join(ROOT, rel)).size > 0, `${rel} empty`)
+  }
+  for (const removed of [
+    'lib/sections/files.mjs',
+    'lib/sections/filetree.mjs',
+    'lib/sections/agent-instructions.mjs',
+    'lib/sections/agent-presets.mjs',
+    'test/new-sections.test.mjs',
+  ]) {
+    assert.equal(existsSync(join(ROOT, removed)), false, `已移除模块/测试不应存在：${removed}`)
   }
 })
 

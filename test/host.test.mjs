@@ -76,7 +76,7 @@ test('apply() wires the HTTP API and agent tools', async () => {
     assert.equal(routes[0].kind, 'prefix')
     assert.deepEqual(
       tools.map((tool) => tool.name).sort(),
-      ['one_pack_history', 'one_pack_setup', 'one_pack_status', 'one_pack_sync'],
+      ['one_pack_history', 'one_pack_restore', 'one_pack_setup', 'one_pack_status', 'one_pack_sync'],
     )
     for (const tool of tools) {
       assert.equal(typeof tool.execute, 'function')
@@ -97,12 +97,44 @@ test('apply() wires the HTTP API and agent tools', async () => {
     assert.equal(payload.result.activeJob, null)
     assert.ok(payload.result.schedule && typeof payload.result.schedule.enabled === 'boolean')
     assert.ok(payload.result.device.id, 'a stable device id must exist')
+    assert.deepEqual(
+      payload.result.sections.map((item) => item.name),
+      ['plugins', 'settings', 'skills', 'sessions'],
+      'status 只应暴露 4 个分区，files/agentInstructions/agentPresets 已移除',
+    )
+    assert.equal('files' in payload.result, false, 'status 不应再返回 files')
+
+    const sectionsRes = fakeResponse()
+    await routes[0].handler({ method: 'GET', url: '/one-pack/api/sections', headers: {} }, sectionsRes)
+    assert.equal(sectionsRes.status, 200)
+    assert.deepEqual(
+      JSON.parse(sectionsRes.body).result.sections.map((item) => item.name),
+      ['plugins', 'settings', 'skills', 'sessions'],
+      '/sections 只应返回 4 个分区',
+    )
 
     // unknown subpath -> 404 JSON
     const missing = fakeResponse()
     await routes[0].handler({ method: 'GET', url: '/one-pack/api/nope', headers: {} }, missing)
     assert.equal(missing.status, 404)
     assert.equal(JSON.parse(missing.body).error.code, 'NOT_FOUND')
+
+    // POST /remote/check 已移除：不再提供远端状态检查接口
+    const remoteCheck = fakeResponse()
+    await routes[0].handler(
+      {
+        method: 'POST',
+        url: '/one-pack/api/remote/check',
+        headers: {},
+        async *[Symbol.asyncIterator]() {
+          yield Buffer.from('{}')
+        },
+      },
+      remoteCheck,
+    )
+    assert.equal(remoteCheck.status, 404)
+    assert.equal(JSON.parse(remoteCheck.body).ok, false)
+    assert.equal(JSON.parse(remoteCheck.body).error.code, 'NOT_FOUND')
 
     // POST state persists repo/branch/sections through the state file
     const stateRes = fakeResponse()
@@ -124,6 +156,48 @@ test('apply() wires the HTTP API and agent tools', async () => {
     assert.equal(next.sections.skills, true)
     assert.equal(next.sections.plugins, true)
     assert.ok(existsSync(join(home, 'one-pack', 'state.json')))
+
+    // POST state 带 autoPull：字段已移除，忽略且不影响状态；响应不再回显 autoPull/remoteStatus
+    const stateFile = join(home, 'one-pack', 'state.json')
+    const autoPullRes = fakeResponse()
+    await routes[0].handler(
+      {
+        method: 'POST',
+        url: '/one-pack/api/state',
+        headers: {},
+        async *[Symbol.asyncIterator]() {
+          yield Buffer.from(JSON.stringify({ autoPull: { enabled: true, attempts: 3 } }))
+        },
+      },
+      autoPullRes,
+    )
+    assert.equal(autoPullRes.status, 200)
+    const afterAutoPull = JSON.parse(autoPullRes.body).result
+    assert.equal(afterAutoPull.repo, 'octo/one-pack', 'autoPull patch 不应清掉已有配置')
+    assert.equal('autoPull' in afterAutoPull, false, '响应不应包含 autoPull')
+    assert.equal('remoteStatus' in afterAutoPull, false, '响应不应包含 remoteStatus')
+    assert.equal('files' in afterAutoPull, false, '响应不应包含 files')
+    const persistedAfterAutoPull = JSON.parse(readFileSync(stateFile, 'utf8'))
+    assert.equal('autoPull' in persistedAfterAutoPull, false, 'state 文件不应持久化 autoPull')
+    assert.equal('remoteStatus' in persistedAfterAutoPull, false, 'state 文件不应持久化 remoteStatus')
+
+    // POST state 带 files：工作区文件同步已移除，明确拒绝而不是静默写入
+    const filesRes = fakeResponse()
+    await routes[0].handler(
+      {
+        method: 'POST',
+        url: '/one-pack/api/state',
+        headers: {},
+        async *[Symbol.asyncIterator]() {
+          yield Buffer.from(JSON.stringify({ files: { paths: ['/home/you/notes'], patterns: [] } }))
+        },
+      },
+      filesRes,
+    )
+    assert.equal(filesRes.status, 400)
+    assert.equal(JSON.parse(filesRes.body).error.code, 'INVALID_FILES')
+    const persistedAfterFiles = JSON.parse(readFileSync(stateFile, 'utf8'))
+    assert.equal('files' in persistedAfterFiles, false, 'state 文件不应再写入 files')
 
     // invalid repo is rejected with a typed error
     const badRes = fakeResponse()
@@ -192,8 +266,25 @@ test('apply() wires the HTTP API and agent tools', async () => {
     assert.equal(schedule.time, '18:00')
     assert.equal(schedule.direction, 'push')
 
+    // 定时任务只支持自动推送：direction:'pull' 被拒绝，state 保持 push
+    const pullSched = fakeResponse()
+    await routes[0].handler(
+      {
+        method: 'POST',
+        url: '/one-pack/api/schedule',
+        headers: {},
+        async *[Symbol.asyncIterator]() {
+          yield Buffer.from(JSON.stringify({ direction: 'pull' }))
+        },
+      },
+      pullSched,
+    )
+    assert.equal(pullSched.status, 400)
+    assert.equal(JSON.parse(pullSched.body).ok, false)
+    assert.equal(JSON.parse(pullSched.body).error.code, 'INVALID_SCHEDULE')
+    assert.equal(JSON.parse(readFileSync(stateFile, 'utf8')).schedule.direction, 'push')
+
     // POST schedule {clearError:true}：只清失败提醒，保留 lastRunAt/enabled（清了 lastRunAt 会当天重推）
-    const stateFile = join(home, 'one-pack', 'state.json')
     const seeded = JSON.parse(readFileSync(stateFile, 'utf8'))
     seeded.schedule.lastError = 'SCHEDULE_FAILED: fetch failed'
     seeded.schedule.lastRunAt = '2026-01-01T10:00:00.000Z'
@@ -315,7 +406,24 @@ test('apply() wires the HTTP API and agent tools', async () => {
     const statusTool = tools.find((tool) => tool.name === 'one_pack_status')
     const status = await statusTool.execute({})
     assert.match(status.text, /One Pack/)
+    assert.doesNotMatch(status.text, /自动拉取|远端状态/, '状态文本不再包含自动拉取/远端状态')
     assert.equal(typeof statusTool.output.render({}, status)[0].text, 'string')
+
+    // 工作区文件同步已移除：setup schema 不再包含 files，旧调用被明确拒绝
+    const setupTool = tools.find((tool) => tool.name === 'one_pack_setup')
+    assert.equal(setupTool.parameters.properties.files, undefined, 'one_pack_setup schema 不应包含 files')
+    assert.deepEqual(
+      Object.keys(setupTool.parameters.properties.sections.properties).sort(),
+      ['plugins', 'sessions', 'settings', 'skills'],
+      'one_pack_setup schema 只允许 4 个同步分区',
+    )
+    await assert.rejects(
+      () => setupTool.execute({ files: { paths: ['/home/you/notes'] } }),
+      (err) => err.code === 'INVALID_FILES',
+    )
+    const statusWithoutFiles = await statusTool.execute({})
+    assert.doesNotMatch(statusWithoutFiles.text, /文件同步目录|工作区文件/, '状态文本不应再回显工作区文件目录')
+    assert.doesNotMatch(statusWithoutFiles.text, /agentInstructions|agentPresets|代理指令|代理预设/, '状态文本不应再包含已移除的代理分区')
   } finally {
     if (previousHome === undefined) delete process.env.DSH_HOME
     else process.env.DSH_HOME = previousHome

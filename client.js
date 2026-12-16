@@ -5,7 +5,7 @@
  *
  * The plugin registers a sidebar entry plus its keyed main panel. The panel is
  * a thin HTTP client over /one-pack/api/* (see DESIGN.md §6): it shows sync
- * status, edits repo/branch/token, toggles the five sync sections, runs the
+ * status, edits repo/branch/token, toggles the four sync sections, runs the
  * two-phase preview -> execute flow (Push / Pull) and lists recent history.
  * No host internals are touched here and only `react` is required.
  */
@@ -41,20 +41,34 @@ window.__ModuleLoader__.load({
     /* Sections                                                            */
     /* ------------------------------------------------------------------ */
 
-    // Fixed display order mandated by DESIGN.md §1.
-    const SECTION_ORDER = ['plugins', 'settings', 'skills', 'sessions', 'files']
-    // 隐藏但仍保留实现：files 分区（工作区文件）暂时不出现在面板里，
-    // 后端 section、状态字段与 API 都保留，之后调整交互时再放出来。
-    const HIDDEN_SECTIONS = new Set(['files'])
-    const VISIBLE_SECTION_ORDER = SECTION_ORDER.filter((name) => !HIDDEN_SECTIONS.has(name))
-    const DEFAULT_SECTIONS = { plugins: true, settings: true, skills: false, sessions: false, files: false }
+    // 分区顺序与后端 lib/state.mjs 的 SECTIONS 保持一致。
+    const SECTION_ORDER = ['plugins', 'settings', 'skills', 'sessions']
+    const DEFAULT_SECTIONS = {
+      plugins: true,
+      settings: true,
+      skills: false,
+      sessions: false,
+    }
     const SEC_META = [
       { name: 'plugins', label: 'secPlugins', desc: 'secPluginsDesc' },
       { name: 'settings', label: 'secSettings', desc: 'secSettingsDesc' },
       { name: 'skills', label: 'secSkills', desc: 'secSkillsDesc' },
       { name: 'sessions', label: 'secSessions', desc: 'secSessionsDesc' },
-      { name: 'files', label: 'secFiles', desc: 'secFilesDesc' },
     ]
+    // 后端会随错误返回的错误码 → 本地化文案 key（优先于服务端 message）。
+    const ERROR_MESSAGE_KEYS = {
+      BACKUP_FAILED: 'errorBackupFailed',
+      BACKUP_VERIFY_FAILED: 'errorBackupVerifyFailed',
+      PULL_FAILED_ROLLED_BACK: 'errorPullFailedRolledBack',
+      PULL_ROLLBACK_FAILED: 'errorPullRollbackFailed',
+      PREVIEW_STALE: 'errorPreviewStale',
+      REMOTE_CHANGED: 'errorRemoteChanged',
+      PIN_STALE: 'errorRemoteChanged',
+      RESTORE_FAILED: 'errorRestoreFailed',
+      RESTORE_CONFLICT: 'errorRestoreConflict',
+      INVALID_RESOLUTION: 'errorInvalidResolution',
+      REMOTE_AHEAD: 'errorRemoteAhead',
+    }
 
     /* ------------------------------------------------------------------ */
     /* i18n — flat dictionaries, zh fallback                               */
@@ -180,8 +194,6 @@ window.__ModuleLoader__.load({
       secSkillsDesc: 'DSH_HOME/skills 下的技能文件',
       secSessions: '会话',
       secSessionsDesc: '会话记录与引用附件',
-      secFiles: '工作区文件',
-      secFilesDesc: '你登记的目录内的文件',
 
       syncTitle: '同步',
       syncPush: '推送',
@@ -232,6 +244,12 @@ window.__ModuleLoader__.load({
       historySections: '分区：{list}',
       listSep: '、',
       historyCommit: '提交 {sha}',
+      historyBackupLink: '已生成备份',
+      historyBackupLinkTitle: '本次同步已生成备份 {id}；点击与备份行联动高亮',
+      historyPushOk: '推送成功',
+      historyPullOk: '拉取成功',
+      historyPushFail: '推送失败',
+      historyPullFail: '拉取失败',
       historyDirectionPush: '推送',
       historyDirectionPull: '拉取',
       historyError: '错误',
@@ -243,6 +261,106 @@ window.__ModuleLoader__.load({
       pullVersionLatest: '最新（默认）',
       historyDeviceName: '设备 {name}',
       historySourceName: '来源 {name}',
+
+      previewConflicts: '冲突',
+      previewConflictsHint: '默认保留本机；可逐项选择保留本机或使用远端。',
+      previewConflictKeepLocal: '保留本机',
+      previewConflictUseRemote: '使用远端',
+      previewConflictAllLocal: '全部保留本机',
+      previewConflictAllRemote: '全部使用远端',
+      previewConflictSideLocal: '本机',
+      previewConflictSideRemote: '远端',
+      previewConflictBothChanged: '双方都改过',
+      previewConflictLocalChanged: '仅本机改过',
+      previewConflictRemoteDeleted: '远端已删除',
+      previewConflictLocalDeleted: '本机已删除',
+      previewConflictOther: '内容不同',
+      previewConflictTruncated: '仅显示前 {shown} 项，共 {total} 项冲突',
+      previewConflictRemoteBlocked: '远端已删除，不能选择使用远端',
+      previewConflictMirrorOffHint: '本机文件不会自动删除；请保留本机或手动删除。',
+      previewConflictDeletedSide: '已删除',
+      previewConflictChangedSide: '已改动',
+      previewPinCommit: '远端锚点 {sha}',
+      previewPinBase: '基线锚点 {sha}',
+      previewBaselineRevision: '基线版本 {rev}',
+      previewManual: '需手动处理',
+      previewManualHint: '以下项不会自动写入，仅列出名称/路径。',
+      previewManualMissing: '远端有、本机缺少（{n}）',
+      previewManualPreserved: '本机保留、远端没有（{n}）',
+      previewManualEmpty: '无',
+      previewSkippedBySource: '按来源跳过',
+      previewSkippedBySourceHint: '共跳过 {n} 项；以下仅列出路径与原因。',
+      previewSkippedBySourceEmpty: '无',
+      previewDeletions: '远端已删除（本机保留）',
+      previewDeletionsHint: '共 {n} 项；本机文件不会自动删除，如需删除请手动操作。',
+      previewDeletionsEmpty: '无远端删除',
+      previewReasonRemoteDeleted: '远端已删除',
+      previewReasonLocalChanged: '本机已修改',
+      previewReasonBothChanged: '双方都修改',
+      previewReasonSecrets: '疑似密钥值',
+      previewReasonProtected: '受保护或已排除',
+
+      backupsTitle: '最近备份',
+      backupsHint: '拉取覆盖前与推送成功后会自动备份，可从任意备份恢复',
+      backupsRefresh: '刷新备份',
+      backupsEmpty: '还没有备份',
+      backupsLoadFailed: '备份读取失败',
+      backupsLoading: '读取备份中…',
+      backupRestore: '恢复',
+      backupRestoreAria: '从备份 {id} 恢复',
+      backupDevice: '设备 {name}',
+      backupFiles: '{n} 个文件',
+      backupHasSettings: '含设置',
+      backupHasPlugins: '含插件',
+      backupFailed: '异常',
+      backupOk: '正常',
+      backupLegacy: '旧版备份',
+      backupCorrupt: '已损坏',
+      backupNotRestorable: '该备份不可恢复（旧格式或已损坏）',
+      backupReasonPrePull: '拉取前备份',
+      backupReasonPrePush: '推送备份',
+      backupReasonPreRestore: '恢复前备份',
+      backupReasonManual: '手动备份',
+      backupHistoryLinkPush: '来自推送 {sha}',
+      backupHistoryLinkPull: '来自拉取',
+      backupHistoryLink: '关联历史',
+      backupHistoryLinkTitle: '备份 {id} 已关联到同步记录；点击与历史行联动高亮',
+
+      restoreTitleUndo: '撤销本次拉取',
+      restoreTitleBackup: '从备份恢复',
+      restoreConfirmBody: '将使用备份 {id} 恢复本机文件；恢复前会再次备份当前状态。',
+      restoreConfirmBodyUndo: '将把本机恢复到拉取前的备份 {id}；拉取后新增或改动的文件可能被覆盖。',
+      restoreConfirm: '确认恢复',
+      restorePreviewing: '正在检查恢复内容…',
+      restoreRunning: '恢复中…',
+      restoreForce: '强制恢复（覆盖本机改动）',
+      restoreForceHint: '备份中有文件与本机当前内容不同；确认后会覆盖本机这些文件。',
+      restoreDone: '已从备份 {id} 恢复：{restored} 项，跳过 {skipped} 项',
+      restoreDoneShort: '已恢复备份 {id}',
+      restorePreviewCounts: '将恢复 {restored} 项，跳过 {skipped} 项',
+      restoreConflictsTitle: '将覆盖的本机改动（{n}）',
+      restoreErrors: '恢复时有 {n} 项未完成',
+      restoreWarnings: '警告：',
+      restoreFailed: '恢复备份失败',
+      undoPullAction: '撤销本次拉取',
+      undoPullActionAria: '撤销本次拉取（备份 {id}）',
+      pullBackupInfo: '覆盖前备份：{id}',
+      pullResultSuccess: '拉取完成，备份 ID：{id}',
+      pullResultFailed: '拉取失败，可用备份 {id} 恢复',
+      pullResultRolledBack: '拉取失败，已自动回滚到拉取前状态。',
+      pullResultDismiss: '关闭',
+      errorBackupFailed: '备份失败',
+      errorBackupVerifyFailed: '备份校验失败',
+      errorPullFailedRolledBack: '拉取失败，已自动回滚',
+      errorPullRollbackFailed: '拉取失败且回滚失败，请从备份恢复',
+      errorPreviewStale: '计划已过期，请重新生成计划',
+      errorRemoteChanged: '远端已变化，请重新生成计划',
+      errorRestoreFailed: '恢复备份失败',
+      errorRestoreConflict: '本机文件与备份不一致，需要确认强制恢复',
+      errorInvalidResolution: '冲突处理方式无效，请重新选择',
+      errorRemoteAhead: '远端比本机更新，请重新生成计划',
+      remoteAheadRePreview: '远端比本机更新，已停止执行；请重新生成计划并确认后再执行。',
+      previewStaleRePreview: '计划已过期或远端已变化，请重新生成计划后再执行。',
 
       kindAdd: '新增',
       kindUpdate: '更新',
@@ -407,8 +525,6 @@ window.__ModuleLoader__.load({
       secSkillsDesc: 'Skill files under DSH_HOME/skills',
       secSessions: 'Sessions',
       secSessionsDesc: 'Session logs and referenced attachments',
-      secFiles: 'Workspace files',
-      secFilesDesc: 'Files inside directories you registered',
 
       syncTitle: 'Sync',
       syncPush: 'Push',
@@ -459,6 +575,12 @@ window.__ModuleLoader__.load({
       historySections: 'Sections: {list}',
       listSep: ', ',
       historyCommit: 'commit {sha}',
+      historyBackupLink: 'backup created',
+      historyBackupLinkTitle: 'This sync created backup {id}; click to highlight the matching backup row',
+      historyPushOk: 'Push OK',
+      historyPullOk: 'Pull OK',
+      historyPushFail: 'Push failed',
+      historyPullFail: 'Pull failed',
       historyDirectionPush: 'Push',
       historyDirectionPull: 'Pull',
       historyError: 'Error',
@@ -470,6 +592,106 @@ window.__ModuleLoader__.load({
       pullVersionLatest: 'Latest (default)',
       historyDeviceName: 'device {name}',
       historySourceName: 'from {name}',
+
+      previewConflicts: 'Conflicts',
+      previewConflictsHint: 'Local is kept by default; choose local or remote per item.',
+      previewConflictKeepLocal: 'Keep local',
+      previewConflictUseRemote: 'Use remote',
+      previewConflictAllLocal: 'Keep all local',
+      previewConflictAllRemote: 'Use all remote',
+      previewConflictSideLocal: 'Local',
+      previewConflictSideRemote: 'Remote',
+      previewConflictBothChanged: 'Changed on both sides',
+      previewConflictLocalChanged: 'Changed locally only',
+      previewConflictRemoteDeleted: 'Deleted on remote',
+      previewConflictLocalDeleted: 'Deleted locally',
+      previewConflictOther: 'Content differs',
+      previewConflictTruncated: 'Showing {shown} of {total} conflicts',
+      previewConflictRemoteBlocked: 'Deleted on remote, so using the remote version is unavailable',
+      previewConflictMirrorOffHint: 'Local files are never deleted automatically; keep the local copy or delete it manually.',
+      previewConflictDeletedSide: 'deleted',
+      previewConflictChangedSide: 'changed',
+      previewPinCommit: 'remote pin {sha}',
+      previewPinBase: 'baseline pin {sha}',
+      previewBaselineRevision: 'Baseline revision {rev}',
+      previewManual: 'Needs manual handling',
+      previewManualHint: 'These items are not written automatically; only names/paths are listed.',
+      previewManualMissing: 'On remote, missing locally ({n})',
+      previewManualPreserved: 'Kept locally, absent on remote ({n})',
+      previewManualEmpty: 'None',
+      previewSkippedBySource: 'Skipped by source',
+      previewSkippedBySourceHint: '{n} skipped in total; only paths and reasons are listed.',
+      previewSkippedBySourceEmpty: 'None',
+      previewDeletions: 'Deleted on remote (local kept)',
+      previewDeletionsHint: '{n} item(s); local files are never deleted automatically — delete them manually if needed.',
+      previewDeletionsEmpty: 'No remote deletions',
+      previewReasonRemoteDeleted: 'Deleted on remote',
+      previewReasonLocalChanged: 'Changed locally',
+      previewReasonBothChanged: 'Changed on both sides',
+      previewReasonSecrets: 'Suspected secret',
+      previewReasonProtected: 'Protected or excluded',
+
+      backupsTitle: 'Recent backups',
+      backupsHint: 'Backed up automatically before a pull overwrites files and after a successful push; restore from any backup',
+      backupsRefresh: 'Refresh backups',
+      backupsEmpty: 'No backups yet',
+      backupsLoadFailed: 'Failed to load backups',
+      backupsLoading: 'Loading backups…',
+      backupRestore: 'Restore',
+      backupRestoreAria: 'Restore from backup {id}',
+      backupDevice: 'device {name}',
+      backupFiles: '{n} file(s)',
+      backupHasSettings: 'settings',
+      backupHasPlugins: 'plugins',
+      backupFailed: 'failed',
+      backupOk: 'ok',
+      backupLegacy: 'Legacy backup',
+      backupCorrupt: 'Corrupted',
+      backupNotRestorable: 'This backup cannot be restored (legacy or corrupted)',
+      backupReasonPrePull: 'before pull',
+      backupReasonPrePush: 'Push backup',
+      backupReasonPreRestore: 'before restore',
+      backupReasonManual: 'manual backup',
+      backupHistoryLinkPush: 'from push {sha}',
+      backupHistoryLinkPull: 'from pull',
+      backupHistoryLink: 'linked history',
+      backupHistoryLinkTitle: 'Backup {id} is linked to a sync run; click to highlight the matching history row',
+
+      restoreTitleUndo: 'Undo this pull',
+      restoreTitleBackup: 'Restore from backup',
+      restoreConfirmBody: 'Backup {id} will restore local files; the current state is backed up again before restoring.',
+      restoreConfirmBodyUndo: 'Local files will be restored to backup {id} from before the pull; files added or changed since then may be overwritten.',
+      restoreConfirm: 'Confirm restore',
+      restorePreviewing: 'Checking restore contents…',
+      restoreRunning: 'Restoring…',
+      restoreForce: 'Force restore (overwrite local changes)',
+      restoreForceHint: 'Some files in the backup differ from the local versions; confirming overwrites those local files.',
+      restoreDone: 'Restored from backup {id}: {restored} restored, {skipped} skipped',
+      restoreDoneShort: 'Restored backup {id}',
+      restorePreviewCounts: 'Will restore {restored} item(s), skip {skipped}',
+      restoreConflictsTitle: 'Local changes that will be overwritten ({n})',
+      restoreErrors: '{n} item(s) failed to restore',
+      restoreWarnings: 'Warnings: ',
+      restoreFailed: 'Failed to restore the backup',
+      undoPullAction: 'Undo this pull',
+      undoPullActionAria: 'Undo this pull (backup {id})',
+      pullBackupInfo: 'Pre-overwrite backup: {id}',
+      pullResultSuccess: 'Pull completed, backup ID: {id}',
+      pullResultFailed: 'Pull failed; backup {id} can restore local files',
+      pullResultRolledBack: 'Pull failed and rolled back to the pre-pull state.',
+      pullResultDismiss: 'Dismiss',
+      errorBackupFailed: 'Backup failed',
+      errorBackupVerifyFailed: 'Backup verification failed',
+      errorPullFailedRolledBack: 'Pull failed and rolled back',
+      errorPullRollbackFailed: 'Pull failed and rollback failed; restore from a backup',
+      errorPreviewStale: 'The plan expired; rebuild it',
+      errorRemoteChanged: 'The remote changed; rebuild the plan',
+      errorRestoreFailed: 'Failed to restore the backup',
+      errorRestoreConflict: 'Local files differ from the backup; confirm a force restore',
+      errorInvalidResolution: 'Invalid conflict resolution; choose again',
+      errorRemoteAhead: 'Remote is ahead; rebuild the plan',
+      remoteAheadRePreview: 'The remote is ahead, so execution stopped. Rebuild the plan and confirm again.',
+      previewStaleRePreview: 'The plan expired or the remote changed. Rebuild the plan before executing.',
 
       kindAdd: 'Added',
       kindUpdate: 'Updated',
@@ -614,6 +836,8 @@ window.__ModuleLoader__.load({
 .op-head-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .op-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:14px;align-items:start}
 .op-card{border:1px solid var(--dsw-alias-border-l1);border-radius:12px;background:var(--dsw-alias-bg-layer-1);padding:14px 16px 16px;min-width:0;display:flex;flex-direction:column;gap:10px}
+.op-records{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px;align-items:stretch}
+.op-records .op-card-note{white-space:normal;text-align:right;line-height:1.35;overflow-wrap:anywhere}
 .op-card-head{display:flex;align-items:center;gap:8px;min-width:0}
 .op-card-title{margin:0;font-size:13px;font-weight:650;letter-spacing:.2px;flex:1 1 auto;min-width:0}
 .op-card-note{font-size:11.5px;color:var(--dsw-alias-label-secondary);white-space:nowrap}
@@ -744,6 +968,11 @@ window.__ModuleLoader__.load({
 .op-linkbtn:focus{outline:none}
 .op-linkbtn:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
 .op-linkbtn[data-muted="1"]{color:var(--dsw-alias-label-secondary)}
+.op-chip.op-linkbtn{border:1px solid var(--dsw-alias-brand-primary);background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-brand-primary);padding:1px 7px;border-radius:999px;font-size:11px;line-height:1.6;cursor:pointer}
+.op-chip.op-linkbtn:hover:not(:disabled){text-decoration:underline;background:var(--dsw-alias-bg-layer-1)}
+.op-chip.op-linkbtn:focus{outline:none}
+.op-chip.op-linkbtn:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
+.op-chip.op-linkbtn[aria-pressed="true"]{background:var(--dsw-alias-brand-primary);border-color:var(--dsw-alias-brand-primary);color:var(--dsw-alias-bg-base);font-weight:600}
 .op-token-row{display:flex;gap:8px;align-items:center;min-width:0;flex-wrap:wrap}
 .op-token-row>.op-input{flex:1 1 240px;min-width:0}
 .op-btn-lg{height:34px;padding:0 14px}
@@ -772,6 +1001,34 @@ window.__ModuleLoader__.load({
 .op-foot-avatar{width:16px;height:16px;border-radius:50%;object-fit:cover;background:var(--dsw-alias-bg-layer-2);flex:none}
 .op-foot-name{color:var(--dsw-alias-label-secondary);text-decoration:none}
 .op-foot-name:hover,.op-foot-name:focus-visible{color:var(--dsw-alias-brand-primary);text-decoration:underline;text-underline-offset:3px;outline:none}
+.op-conflict-list{display:flex;flex-direction:column;gap:0;max-height:280px;overflow:auto;border:1px solid var(--dsw-alias-border-l2);border-radius:9px;padding:2px 10px;background:var(--dsw-alias-bg-base)}
+.op-conflict-row{display:flex;align-items:flex-start;gap:8px;padding:7px 0;border-bottom:1px dashed var(--dsw-alias-border-l2);min-width:0;flex-wrap:wrap}
+.op-conflict-row:last-child{border-bottom:0}
+.op-conflict-main{flex:1 1 200px;min-width:0;display:flex;flex-direction:column;gap:3px}
+.op-conflict-key{font-size:12px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;word-break:break-all;color:var(--dsw-alias-label-primary)}
+.op-conflict-meta{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:11.5px;color:var(--dsw-alias-label-secondary)}
+.op-conflict-hint{font-size:11px;line-height:1.45;color:var(--dsw-alias-state-warn-primary)}
+.op-conflict-side{font-size:11px;line-height:1.45;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}
+.op-choice-group{display:inline-flex;gap:0;flex:none;border:1px solid var(--dsw-alias-border-l1);border-radius:8px;overflow:hidden;background:var(--dsw-alias-bg-layer-2)}
+.op-choice{padding:4px 8px;border:0;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:11.5px;cursor:pointer;line-height:1.4}
+.op-choice+.op-choice{border-left:1px solid var(--dsw-alias-border-l1)}
+.op-choice[data-active="true"]{background:var(--dsw-alias-brand-primary);color:var(--dsw-alias-bg-base);font-weight:600}
+.op-choice:disabled{opacity:.45;cursor:not-allowed}
+.op-choice:focus{outline:none}
+.op-choice:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:-2px}
+.op-backups{display:flex;flex-direction:column;gap:0}
+.op-backup-row{display:flex;align-items:flex-start;gap:8px;padding:7px 0;border-bottom:1px dashed var(--dsw-alias-border-l2);min-width:0;flex-wrap:wrap}
+.op-backup-row:last-child{border-bottom:0}
+.op-hist-row[data-linked="1"],.op-backup-row[data-linked="1"],.op-hist-row[data-hover-linked="1"],.op-backup-row[data-hover-linked="1"]{background:var(--dsw-alias-bg-layer-2);box-shadow:inset 2px 0 0 var(--dsw-alias-brand-primary);border-radius:8px;padding-left:8px;padding-right:8px;margin-left:-8px;margin-right:-8px}
+.op-backup-main{flex:1 1 200px;min-width:0;display:flex;flex-direction:column;gap:1px}
+.op-backup-title{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12.5px}
+.op-backup-meta{font-size:11.5px;color:var(--dsw-alias-label-secondary);word-break:break-word}
+.op-pull-result{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:9px 11px;border-radius:10px;border:1px solid var(--dsw-alias-state-success-primary);background:var(--dsw-alias-bg-layer-2);font-size:12.5px;min-width:0}
+.op-pull-result[data-tone="error"]{border-color:var(--dsw-alias-state-error-primary)}
+.op-pull-result-msg{flex:1 1 200px;min-width:0;line-height:1.45;overflow-wrap:anywhere}
+.op-restore-body{display:flex;flex-direction:column;gap:10px;font-size:12.5px;line-height:1.6}
+.op-restore-body p{margin:0}
+@media (max-width:960px){.op-records{grid-template-columns:1fr}}
 @media (max-width:820px){.op-hero{grid-template-columns:1fr}.op-section-grid{grid-template-columns:1fr}}
 @media (prefers-reduced-motion:reduce){.op-overlay,.op-dialog,.op-toast,.op-btn,.op-sync-btn,.op-linkbtn,.op-spinner{animation:none;transition:none}}
 `
@@ -901,6 +1158,13 @@ window.__ModuleLoader__.load({
       return text.length > 10 ? text.slice(0, 7) : text
     }
 
+    // 备份 label 里的 commit 用 8 位短 sha（shortId）；关联 chip 与历史 commit 统一显示 8 位，
+    // 让「提交 38d9ff0a」与「来自推送 38d9ff0a」一眼能对上（旧数据 8 位 label / 完整 sha 都兼容）。
+    function linkShortSha(value) {
+      const text = asText(value)
+      return text.length > 8 ? text.slice(0, 8) : text
+    }
+
     function formatBytes(value) {
       const n = Number(value)
       if (!isFinite(n) || n < 0) return String(value)
@@ -939,6 +1203,10 @@ window.__ModuleLoader__.load({
     }
 
     function errorMessage(t, error, fallbackKey) {
+      // 已知错误码优先用本地化文案，保证 ZH/EN 一致；未知错误回退到服务端 message。
+      if (error && typeof error.code === 'string' && error.code && ERROR_MESSAGE_KEYS[error.code]) {
+        return t(ERROR_MESSAGE_KEYS[error.code])
+      }
       if (error && typeof error.message === 'string' && error.message) return error.message
       if (error && typeof error.code === 'string' && error.code) return error.code
       return t(fallbackKey || 'errRequestFailed')
@@ -1061,6 +1329,12 @@ window.__ModuleLoader__.load({
       return out
     }
 
+    // 这两类 warning 只在推送预览/推送当时提示，不进入最近历史（后端也会过滤，前端兜底一次）。
+    function isPushOnlyHistoryWarning(warning) {
+      const message = asText(warning && warning.message)
+      return /^已跳过不在同步范围内的插件/.test(message) || /^已跳过 \d+ 个已归档会话/.test(message)
+    }
+
     function mapKind(raw) {
       const value = String(raw == null ? '' : raw).toLowerCase()
       if (/add|create|new/.test(value)) return 'add'
@@ -1169,6 +1443,233 @@ window.__ModuleLoader__.load({
       }
     }
 
+    function normalizeRevision(value) {
+      if (value == null) return ''
+      if (typeof value === 'string') return value
+      if (typeof value === 'number' && isFinite(value)) return String(value)
+      if (typeof value === 'object') {
+        return asText(value.revision || value.rev || value.id || value.sha)
+      }
+      return ''
+    }
+
+    function normalizeBackup(entry) {
+      if (!entry || typeof entry !== 'object') return null
+      const id = asText(entry.id || entry.backupId || entry.stamp)
+      if (!id) return null
+      const deviceRaw = entry.device
+      const device = typeof deviceRaw === 'string'
+        ? { id: '', name: deviceRaw }
+        : deviceRaw && typeof deviceRaw === 'object'
+          ? { id: asText(deviceRaw.id), name: asText(deviceRaw.name || deviceRaw.id) }
+          : null
+      const numberOr = (value) => (isFinite(Number(value)) ? Number(value) : 0)
+      const statusText = asText(entry.status)
+      const corrupt = entry.corrupt === true || statusText.toLowerCase() === 'corrupt'
+      const legacy = entry.legacy === true
+      const error = asText(entry.error && typeof entry.error === 'object' ? entry.error.message : entry.error)
+      let ok
+      if (entry.ok != null) ok = !!entry.ok
+      else if (statusText && statusText.toLowerCase() !== 'unknown') ok = !corrupt && !error && statusText.toLowerCase() !== 'failed'
+      else ok = !corrupt && !error
+      const restorable = entry.restorable != null ? entry.restorable === true : (!corrupt && !legacy)
+      const entries = numberOr(entry.entries != null ? entry.entries : entry.files)
+      const resultRaw = entry.result && typeof entry.result === 'object' ? entry.result : null
+      const labelText = asText(entry.label || entry.title || entry.description)
+      const parsedLabel = parseBackupLabel(labelText)
+      const entryDirection = asText(entry.direction || entry.dir).toLowerCase()
+      const resultDirection = resultRaw ? asText(resultRaw.direction || resultRaw.dir).toLowerCase() : ''
+      const direction = (entryDirection === 'push' || entryDirection === 'pull')
+        ? entryDirection
+        : ((resultDirection === 'push' || resultDirection === 'pull') ? resultDirection : parsedLabel.direction)
+      const entrySha = asText(entry.commitSha || entry.sha || entry.commit)
+      const resultSha = resultRaw ? asText(resultRaw.commitSha || resultRaw.sha || resultRaw.commit) : ''
+      const commitSha = entrySha || resultSha || parsedLabel.commitSha
+      return {
+        id: id,
+        createdAt: asText(entry.createdAt || entry.at || entry.time),
+        reason: asText(entry.reason || entry.kind),
+        label: labelText,
+        direction: direction,
+        commitSha: commitSha,
+        device: device,
+        ok: ok,
+        status: statusText,
+        legacy: legacy,
+        corrupt: corrupt,
+        restorable: restorable,
+        error: error,
+        files: numberOr(entry.files != null ? entry.files : entries),
+        entries: entries,
+        bytes: numberOr(entry.bytes != null ? entry.bytes : entry.size),
+        hasSettings: entry.hasSettings === true,
+        hasPlugins: entry.hasPlugins === true,
+        schema: entry.schema != null ? entry.schema : null,
+      }
+    }
+
+    function normalizeBackupList(raw) {
+      let list = []
+      if (Array.isArray(raw)) list = raw
+      else if (raw && typeof raw === 'object') {
+        if (Array.isArray(raw.backups)) list = raw.backups
+        else if (Array.isArray(raw.items)) list = raw.items
+        else if (Array.isArray(raw.entries)) list = raw.entries
+      }
+      const out = []
+      for (let i = 0; i < list.length && out.length < 50; i += 1) {
+        const entry = normalizeBackup(list[i])
+        if (entry) out.push(entry)
+      }
+      return out
+    }
+
+    function normalizeManualEntry(entry) {
+      if (entry == null) return null
+      if (typeof entry === 'string') {
+        const path = entry.trim()
+        return path ? { entry: '', path: path } : null
+      }
+      if (typeof entry !== 'object') {
+        const path = String(entry)
+        return path ? { entry: '', path: path } : null
+      }
+      // 只保留名称/路径；绝不携带配置值。
+      const entryName = asText(entry.entry || entry.name || entry.id || entry.key)
+      const path = asText(entry.path || entry.rel || entry.file || entry.label || entry.detail)
+      if (!entryName && !path) return null
+      return { entry: entryName, path: path }
+    }
+
+    function normalizeManual(raw) {
+      const value = raw && typeof raw === 'object' ? raw : {}
+      const pick = (list) => {
+        const out = []
+        if (!Array.isArray(list)) return out
+        for (let i = 0; i < list.length && out.length < 200; i += 1) {
+          const item = normalizeManualEntry(list[i])
+          if (item) out.push(item)
+        }
+        return out
+      }
+      return { missing: pick(value.missing), preserved: pick(value.preserved) }
+    }
+
+    function normalizeSkippedBySource(raw) {
+      const out = []
+      const push = (entry, sourceHint) => {
+        if (entry == null) return
+        if (typeof entry === 'string') {
+          const path = entry.trim()
+          if (path || sourceHint) out.push({ source: sourceHint || '', path: path, reason: '', count: 1 })
+          return
+        }
+        if (typeof entry !== 'object') return
+        const path = asText(entry.path || entry.file || entry.rel || entry.key || entry.name || entry.label)
+        const reason = asText(entry.reason || entry.code || entry.message)
+        const source = asText(entry.source || entry.section || sourceHint)
+        const count = isFinite(Number(entry.count)) && Number(entry.count) > 0 ? Number(entry.count) : 1
+        if (!path && !reason && !source) return
+        out.push({ source: source, path: path, reason: reason, count: count })
+      }
+      if (Array.isArray(raw)) {
+        for (let i = 0; i < raw.length && out.length < 300; i += 1) push(raw[i], '')
+      } else if (raw && typeof raw === 'object') {
+        const keys = Object.keys(raw)
+        for (let i = 0; i < keys.length && out.length < 300; i += 1) {
+          const key = keys[i]
+          const value = raw[key]
+          if (typeof value === 'number') {
+            out.push({ source: key, path: '', reason: '', count: value })
+          } else if (Array.isArray(value)) {
+            if (value.length === 0) out.push({ source: key, path: '', reason: '', count: 0 })
+            for (let j = 0; j < value.length && out.length < 300; j += 1) push(value[j], key)
+          } else if (value && typeof value === 'object') {
+            if (Array.isArray(value.items)) {
+              if (value.items.length === 0) push({ source: key, reason: asText(value.reason) }, key)
+              for (let j = 0; j < value.items.length && out.length < 300; j += 1) push(value.items[j], key)
+            } else {
+              push(Object.assign({ source: key }, value), key)
+            }
+          } else if (typeof value === 'string') {
+            push({ path: value, source: key }, key)
+          }
+        }
+      }
+      return out
+    }
+
+    function normalizeConflict(entry) {
+      if (!entry || typeof entry !== 'object') return null
+      const section = asText(entry.section || entry.sec) || 'settings'
+      const key = asText(entry.key || entry.path || entry.rel || entry.name || entry.label)
+      if (!key && !entry.label && !entry.localDeleted && !entry.remoteDeleted) return null
+      const rawKind = String(entry.kind || entry.reason || entry.type || '').toLowerCase()
+      let kind = rawKind
+      if (!kind) {
+        if (entry.remoteDeleted === true) kind = 'remote-deleted'
+        else if (entry.localDeleted === true) kind = 'local-deleted'
+        else kind = 'both-changed'
+      }
+      // 后端可能用 reason 表达语义，这里归一化成四种展示类别。
+      if (/remote[-_]deleted/.test(kind) || entry.remoteDeleted === true) kind = 'remote-deleted'
+      else if (/local[-_]deleted/.test(kind) || entry.localDeleted === true) kind = 'local-deleted'
+      else if (/both/.test(kind)) kind = 'both-changed'
+      return {
+        section: section,
+        key: key,
+        id: section + ':' + key,
+        label: asText(entry.label || entry.title || entry.name),
+        kind: kind,
+        localDeleted: entry.localDeleted === true || kind === 'local-deleted',
+        remoteDeleted: entry.remoteDeleted === true || kind === 'remote-deleted',
+        local: entry.local,
+        remote: entry.remote,
+        changedPaths: Array.isArray(entry.changedPaths)
+          ? entry.changedPaths.filter((item) => typeof item === 'string' && item.trim()).slice(0, 20)
+          : [],
+      }
+    }
+
+    function normalizeConflicts(raw) {
+      const list = Array.isArray(raw) ? raw : (raw && Array.isArray(raw.conflicts) ? raw.conflicts : [])
+      const out = []
+      for (let i = 0; i < list.length && out.length < 500; i += 1) {
+        const conflict = normalizeConflict(list[i])
+        if (conflict) out.push(conflict)
+      }
+      return out
+    }
+
+    function normalizeDeletions(raw) {
+      if (raw == null) return { items: [], count: 0 }
+      if (typeof raw === 'number') return { items: [], count: isFinite(raw) && raw > 0 ? raw : 0 }
+      const list = Array.isArray(raw) ? raw : (raw && Array.isArray(raw.items) ? raw.items : [])
+      const items = []
+      for (let i = 0; i < list.length && items.length < 300; i += 1) {
+        const entry = list[i]
+        if (entry == null) continue
+        if (typeof entry === 'string') {
+          items.push({ section: '', key: entry, path: entry, reason: '', conflict: false, applied: false })
+          continue
+        }
+        if (typeof entry !== 'object') continue
+        const path = asText(entry.path || entry.key || entry.rel || entry.name || entry.label)
+        if (!path && !entry.section) continue
+        items.push({
+          section: asText(entry.section || entry.sec),
+          key: asText(entry.key || path),
+          path: path || asText(entry.key),
+          reason: asText(entry.reason || entry.kind),
+          conflict: entry.conflict === true,
+          applied: entry.applied !== false,
+        })
+      }
+      const declared = isFinite(Number(raw && raw.count)) ? Number(raw.count) : items.length
+      return { items: items, count: Math.max(items.length, declared || 0) }
+    }
+
+
     function normalizeStatus(raw) {
       const data = raw && typeof raw === 'object' ? raw : {}
       const st = data.state && typeof data.state === 'object' ? data.state : data
@@ -1176,6 +1677,8 @@ window.__ModuleLoader__.load({
       const remote = st.remote || data.remote
       const repoInfo = st.repoInfo || data.repoInfo
       const pending = data.pending != null ? data.pending : st.pending
+      const pick = (key) => (data[key] !== undefined ? data[key] : st[key])
+      const backupsRaw = pick('backups')
       return {
         repo: asText(st.repo || data.repo),
         branch: asText(st.branch || data.branch),
@@ -1192,6 +1695,9 @@ window.__ModuleLoader__.load({
           ? { commitSha: asText(remote.commitSha || remote.sha || remote.commit), at: asText(remote.at || remote.time) }
           : null,
         sectionsRaw: st.sections !== undefined ? st.sections : data.sections,
+        baselineRevision: normalizeRevision(pick('baselineRevision')),
+        backups: normalizeBackupList(backupsRaw),
+        syncBusy: !!pick('syncBusy'),
         schedule: st.schedule || data.schedule || null,
         activeJob: st.activeJob || data.activeJob || null,
         raw: data,
@@ -1220,30 +1726,93 @@ window.__ModuleLoader__.load({
     function normalizePreview(raw, direction) {
       const data = raw && typeof raw === 'object' ? raw : {}
       const src = data.preview && typeof data.preview === 'object' ? data.preview : data
+      const conflicts = normalizeConflicts(src.conflicts !== undefined ? src.conflicts : data.conflicts)
+      const conflictsTotalRaw = src.conflictsTotal !== undefined ? src.conflictsTotal : data.conflictsTotal
+      const conflictsTotal = isFinite(Number(conflictsTotalRaw))
+        ? Math.max(Number(conflictsTotalRaw) || 0, conflicts.length)
+        : conflicts.length
+      const conflictsTruncated = !!(src.conflictsTruncated != null ? src.conflictsTruncated : data.conflictsTruncated)
+      const deletions = normalizeDeletions(src.deletions !== undefined ? src.deletions : data.deletions)
+      const deletionsTotalRaw = src.deletionsTotal !== undefined ? src.deletionsTotal : data.deletionsTotal
+      if (isFinite(Number(deletionsTotalRaw))) {
+        const deletionsTotal = Math.max(Number(deletionsTotalRaw) || 0, deletions.items.length)
+        if (deletionsTotal > deletions.count) deletions.count = deletionsTotal
+      }
+      const skippedBySource = normalizeSkippedBySource(src.skippedBySource !== undefined ? src.skippedBySource : data.skippedBySource)
+      const skippedTotalRaw = src.skippedTotal !== undefined ? src.skippedTotal : data.skippedTotal
+      let skippedSum = 0
+      for (let i = 0; i < skippedBySource.length; i += 1) skippedSum += Number(skippedBySource[i].count) || 0
+      const skippedTotal = isFinite(Number(skippedTotalRaw)) ? Number(skippedTotalRaw) : skippedSum
+      const pinRaw = src.pin && typeof src.pin === 'object'
+        ? src.pin
+        : (data.pin && typeof data.pin === 'object' ? data.pin : null)
+      const pin = pinRaw
+        ? {
+            kind: asText(pinRaw.kind),
+            commitSha: asText(pinRaw.commitSha || pinRaw.sha || pinRaw.commit),
+            shortSha: asText(pinRaw.shortSha || shortSha(pinRaw.commitSha || pinRaw.sha || pinRaw.commit)),
+          }
+        : null
+      const summary = src.summary && typeof src.summary === 'object' ? src.summary : null
       return {
         token: asText(src.token || data.token || data.previewToken),
         direction: asText(src.direction || data.direction) || direction,
         sections: normalizeSectionNames(src.sections || data.sections),
+        force: src.force === true || data.force === true,
         createdAt: asText(src.createdAt || data.createdAt),
         expiresAt: asText(src.expiresAt || data.expiresAt),
-        summary: src.summary && typeof src.summary === 'object' ? src.summary : null,
+        summary: summary,
         warnings: normalizeWarnings(src.warnings || data.warnings),
         items: normalizeItems(src.items || data.items),
-        sourceDeviceId: asText(src.sourceDeviceId),
-        ref: asText(src.ref || (src.summary && src.summary.ref)),
+        sourceDeviceId: asText(src.sourceDeviceId || data.sourceDeviceId),
+        ref: asText(src.ref || data.ref || (summary && summary.ref)),
         versions: Array.isArray(src.versions) ? src.versions : [],
+        pin: pin,
+        baselineRevision: normalizeRevision(src.baselineRevision !== undefined ? src.baselineRevision : data.baselineRevision),
+        conflicts: conflicts,
+        conflictsTotal: conflictsTotal,
+        conflictsTruncated: conflictsTruncated,
+        deletions: deletions,
+        manual: normalizeManual(src.manual || data.manual),
+        skippedBySource: skippedBySource,
+        skippedTotal: skippedTotal,
       }
     }
 
     function normalizeOutcome(raw) {
       const data = raw && typeof raw === 'object' ? raw : {}
       const src = data.result && typeof data.result === 'object' ? data.result : data
+      const applied = src.applied && typeof src.applied === 'object' ? src.applied : null
+      const errorRaw = src.error
+      const errorObj = errorRaw && typeof errorRaw === 'object' ? errorRaw : null
+      const errorText = asText(typeof errorRaw === 'string' ? errorRaw : (errorObj && errorObj.message))
+      const detailObj = errorObj && errorObj.detail && typeof errorObj.detail === 'object'
+        ? errorObj.detail
+        : (data.detail && typeof data.detail === 'object' ? data.detail : null)
+      // 失败错误里可能没有结构化 backupId：从错误消息中的备份 ID（yyyyMMddHHmmss-xxxxxx）兜底提取。
+      const backupFromMessage = (errorText.match(/[0-9]{14}-[a-f0-9]{6}/) || [])[0] || ''
+      const backupId = asText(
+        src.backupId
+        || data.backupId
+        || (applied && applied.backupId)
+        || (errorObj && errorObj.backupId)
+        || (detailObj && detailObj.backupId)
+        || (data.job && data.job.backupId)
+        || backupFromMessage,
+      )
       return {
         commitSha: asText(src.commitSha || src.sha || src.commit),
         direction: asText(src.direction),
         summary: src.summary && typeof src.summary === 'object' ? src.summary : null,
-        warnings: normalizeWarnings(src.warnings),
-        applied: src.applied && typeof src.applied === 'object' ? src.applied : null,
+        warnings: normalizeWarnings(src.warnings || data.warnings),
+        applied: applied,
+        ok: src.ok === false ? false : true,
+        backupId: backupId,
+        rolledBack: src.rolledBack === true || !!(applied && applied.rolledBack === true),
+        restartRequired: src.restartRequired === true
+          || !!(applied && (applied.restartRequired === true || applied.restart === true)),
+        error: errorText,
+        errorCode: asText(errorObj && errorObj.code) || asText(src.errorCode),
       }
     }
 
@@ -1255,9 +1824,10 @@ window.__ModuleLoader__.load({
         direction: asText(entry.direction || entry.dir) || 'push',
         ok: ok,
         commitSha: asText(entry.commitSha || entry.sha || entry.commit),
+        backupId: asText(entry.backupId),
         summary: entry.summary && typeof entry.summary === 'object' ? entry.summary : null,
         sections: normalizeSectionNames(entry.sections),
-        warnings: normalizeWarnings(entry.warnings),
+        warnings: normalizeWarnings(entry.warnings).filter((warning) => !isPushOnlyHistoryWarning(warning)),
         error: asText(entry.error && typeof entry.error === 'object' ? entry.error.message : entry.error),
         device: entry.device && typeof entry.device === 'object' ? { id: asText(entry.device.id), name: asText(entry.device.name) } : null,
         sourceDevice: entry.sourceDevice && typeof entry.sourceDevice === 'object' ? { id: asText(entry.sourceDevice.id), name: asText(entry.sourceDevice.name) } : null,
@@ -1280,6 +1850,117 @@ window.__ModuleLoader__.load({
       }
       out.sort((a, b) => String(b.at).localeCompare(String(a.at)))
       return out.slice(0, 10)
+    }
+
+    /// 备份标签形如 'push <device> <shortSha>' / 'pull <source> <shortSha>'，仅在缺少结构化字段时兜底解析。
+    function parseBackupLabel(rawLabel) {
+      const label = asText(rawLabel).trim()
+      const out = { direction: '', commitSha: '' }
+      if (!label) return out
+      const lower = label.toLowerCase()
+      if (/^push\b/.test(lower)) out.direction = 'push'
+      else if (/^pull\b/.test(lower)) out.direction = 'pull'
+      const tokens = label.split(/\s+/)
+      for (let i = tokens.length - 1; i >= 0; i -= 1) {
+        if (/^[0-9a-f]{7,40}$/i.test(tokens[i])) {
+          out.commitSha = tokens[i]
+          break
+        }
+      }
+      return out
+    }
+
+    function shortBackupToken(id) {
+      const text = asText(id)
+      if (!text) return ''
+      const parts = text.split(/[-_]/)
+      return parts.length > 1 ? parts[parts.length - 1] : text
+    }
+
+    // 备份的 commitSha：优先顶层字段，其次 result，最后从 label 解析。
+    function backupCommitSha(backup) {
+      if (!backup || typeof backup !== 'object') return ''
+      const direct = asText(backup.commitSha || backup.sha || backup.commit)
+      if (direct) return direct
+      const result = backup.result && typeof backup.result === 'object' ? backup.result : null
+      if (result) {
+        const fromResult = asText(result.commitSha || result.sha || result.commit)
+        if (fromResult) return fromResult
+      }
+      return parseBackupLabel(backup.label).commitSha
+    }
+
+    // 备份的方向：优先顶层字段，其次 result，其次 label，最后 reason（旧数据兼容）。
+    function backupDirection(backup) {
+      if (!backup || typeof backup !== 'object') return ''
+      const direct = asText(backup.direction || backup.dir).toLowerCase()
+      if (direct === 'push' || direct === 'pull') return direct
+      const result = backup.result && typeof backup.result === 'object' ? backup.result : null
+      if (result) {
+        const fromResult = asText(result.direction || result.dir).toLowerCase()
+        if (fromResult === 'push' || fromResult === 'pull') return fromResult
+      }
+      const fromLabel = parseBackupLabel(backup.label).direction
+      if (fromLabel) return fromLabel
+      const reason = asText(backup.reason).toLowerCase()
+      if (/push/.test(reason)) return 'push'
+      if (/pull|auto/.test(reason)) return 'pull'
+      return ''
+    }
+
+    // 短 sha 互相兼容：完整 40 位与 7/8 位短 sha 都按前缀匹配。
+    function sameCommitSha(leftRaw, rightRaw) {
+      const left = asText(leftRaw).trim().toLowerCase()
+      const right = asText(rightRaw).trim().toLowerCase()
+      if (!left || !right) return false
+      if (left === right) return true
+      const shortLeft = shortSha(left)
+      const shortRight = shortSha(right)
+      return shortLeft === shortRight || left.startsWith(shortRight) || right.startsWith(shortLeft)
+    }
+
+    // 历史行 → 备份：backupId 精确匹配优先；旧历史缺 backupId 时，push 历史按 commitSha 短 sha 匹配 push 备份。
+    function findBackupForHistory(entry, backups) {
+      if (!entry || !Array.isArray(backups)) return null
+      const backupId = asText(entry.backupId)
+      if (backupId) {
+        for (let i = 0; i < backups.length; i += 1) {
+          const backup = backups[i]
+          if (backup && asText(backup.id) === backupId) return backup
+        }
+      }
+      if (asText(entry.direction).toLowerCase() !== 'push') return null
+      const sha = asText(entry.commitSha)
+      if (!sha) return null
+      for (let i = 0; i < backups.length; i += 1) {
+        const backup = backups[i]
+        if (!backup || backupDirection(backup) !== 'push') continue
+        if (sameCommitSha(sha, backupCommitSha(backup))) return backup
+      }
+      return null
+    }
+
+    // 备份行 → 历史：backupId 精确匹配优先；旧历史缺 backupId 时，push 备份按 commitSha 短 sha 匹配 push 成功历史。
+    function findHistoryForBackup(backup, historyItems) {
+      if (!backup || !Array.isArray(historyItems)) return null
+      const backupId = asText(backup.id)
+      if (backupId) {
+        for (let i = 0; i < historyItems.length; i += 1) {
+          const entry = historyItems[i]
+          if (entry && asText(entry.backupId) === backupId) return entry
+        }
+      }
+      if (backupDirection(backup) !== 'push') return null
+      const sha = backupCommitSha(backup)
+      if (!sha) return null
+      for (let i = 0; i < historyItems.length; i += 1) {
+        const entry = historyItems[i]
+        if (!entry || asText(entry.direction).toLowerCase() !== 'push') continue
+        const ok = entry.ok != null ? !!entry.ok : !entry.error
+        if (!ok) continue
+        if (sameCommitSha(sha, entry.commitSha)) return entry
+      }
+      return null
     }
 
     function buildHistorySummary(t, summary) {
@@ -1310,6 +1991,16 @@ window.__ModuleLoader__.load({
         seen[entry.label] = true
         tiles.push({ key: entry.key, label: entry.label, value: String(entry.count) })
       }
+      const conflictsCount = Number(preview.conflictsTotal) || (Array.isArray(preview.conflicts) ? preview.conflicts.length : 0)
+      if (conflictsCount > 0 && tiles.length < 8 && !seen[t('previewConflicts')]) {
+        seen[t('previewConflicts')] = true
+        tiles.push({ key: 'k-conflicts', label: t('previewConflicts'), value: String(conflictsCount) })
+      }
+      const deletionsCount = preview.deletions && Number(preview.deletions.count) > 0 ? Number(preview.deletions.count) : 0
+      if (deletionsCount > 0 && tiles.length < 8 && !seen[t('previewDeletions')]) {
+        seen[t('previewDeletions')] = true
+        tiles.push({ key: 'k-deletions', label: t('previewDeletions'), value: String(deletionsCount) })
+      }
       if (items.length > 0 && tiles.length < 8 && !seen[t('previewItemsCount')]) {
         seen[t('previewItemsCount')] = true
         tiles.push({ key: 'k-items', label: t('previewItemsCount'), value: String(items.length) })
@@ -1332,13 +2023,202 @@ window.__ModuleLoader__.load({
       return text
     }
 
+    function conflictKindLabel(t, kind) {
+      const key = String(kind || '').toLowerCase()
+      if (/remote[-_]deleted/.test(key)) return t('previewConflictRemoteDeleted')
+      if (/local[-_]deleted/.test(key)) return t('previewConflictLocalDeleted')
+      if (/local[-_]changed/.test(key)) return t('previewConflictLocalChanged')
+      if (/both/.test(key)) return t('previewConflictBothChanged')
+      return t('previewConflictOther')
+    }
+
+    function conflictReasonLabel(t, reason) {
+      const key = String(reason || '').toLowerCase()
+      if (!key) return ''
+      if (/remote[-_]deleted/.test(key)) return t('previewReasonRemoteDeleted')
+      if (/local[-_]changed/.test(key)) return t('previewReasonLocalChanged')
+      if (/both/.test(key)) return t('previewReasonBothChanged')
+      if (/secret/.test(key)) return t('previewReasonSecrets')
+      if (/protected|exclud|hard/.test(key)) return t('previewReasonProtected')
+      return key
+    }
+
+    function backupReasonLabel(t, backup) {
+      const reason = String((backup && backup.reason) || '').toLowerCase()
+      if (/restore/.test(reason)) return t('backupReasonPreRestore')
+      // 旧版 auto-pull 备份归入「拉取前备份」，不再显示原始 reason。
+      if (/auto/.test(reason)) return t('backupReasonPrePull')
+      if (/push/.test(reason)) return t('backupReasonPrePush')
+      if (/pull/.test(reason)) return t('backupReasonPrePull')
+      if (/manual/.test(reason)) return t('backupReasonManual')
+      const label = backup && backup.label ? asText(backup.label) : ''
+      if (label) return label
+      return reason ? humanizeKey(reason) : t('backupReasonManual')
+    }
+
+    function isRemoteDeletedConflict(conflict) {
+      if (!conflict) return false
+      return conflict.remoteDeleted === true || /remote[-_]deleted/.test(String(conflict.kind || '').toLowerCase())
+    }
+
+    // 远端已删除的冲突永远不允许选择「使用远端」：本机文件不会自动删除，只能手动删除。
+    function isRemoteConflictBlocked(conflict) {
+      return isRemoteDeletedConflict(conflict)
+    }
+
+    function conflictEffectiveChoice(resolutions, conflict) {
+      if (isRemoteConflictBlocked(conflict)) return 'local'
+      const res = resolutions && typeof resolutions === 'object' ? resolutions : {}
+      const choices = res.choices && typeof res.choices === 'object' ? res.choices : {}
+      const raw = conflict ? choices[conflict.id] : ''
+      if (raw === 'remote' || raw === 'local') return raw
+      return res.defaultMode === 'remote' ? 'remote' : 'local'
+    }
+
+    // 把选择状态转成后端要求的 resolutions 形态：
+    // 'all-local' | 'all-remote' | {$default:'all-local'|'all-remote', '<section>:<key>':'local'|'remote'}。
+    function buildResolutionsPayload(preview, resolutions) {
+      const conflicts = preview && Array.isArray(preview.conflicts) ? preview.conflicts : []
+      if (conflicts.length === 0) return undefined
+      const res = resolutions && typeof resolutions === 'object' ? resolutions : {}
+      const defaultMode = res.defaultMode === 'remote' ? 'remote' : 'local'
+      const out = {}
+      let overrides = 0
+      let blockedCount = 0
+      for (let i = 0; i < conflicts.length; i += 1) {
+        const conflict = conflicts[i]
+        if (!conflict || !conflict.id) continue
+        if (defaultMode === 'remote' && isRemoteConflictBlocked(conflict)) blockedCount += 1
+        const choice = conflictEffectiveChoice(res, conflict)
+        if (choice !== defaultMode) {
+          out[conflict.id] = choice
+          overrides += 1
+        }
+      }
+      // 后端校验：$default=all-remote 时，只要存在远端已删除的冲突就整体拒绝，
+      // 即使逐项写了 local 也不行；冲突列表被截断时也可能有未展示的此类冲突。
+      // 因此这种情况下改成显式列出每个冲突的选择（默认 all-local），语义等价且总能通过校验。
+      const truncated = !!(preview && (preview.conflictsTruncated === true
+        || (isFinite(Number(preview.conflictsTotal)) && Number(preview.conflictsTotal) > conflicts.length)))
+      if (defaultMode === 'remote' && (blockedCount > 0 || truncated)) {
+        const payload = { $default: 'all-local' }
+        let remoteCount = 0
+        for (let i = 0; i < conflicts.length; i += 1) {
+          const conflict = conflicts[i]
+          if (!conflict || !conflict.id) continue
+          if (conflictEffectiveChoice(res, conflict) === 'remote') {
+            payload[conflict.id] = 'remote'
+            remoteCount += 1
+          }
+        }
+        return remoteCount > 0 ? payload : 'all-local'
+      }
+      if (overrides === 0) return defaultMode === 'remote' ? 'all-remote' : 'all-local'
+      const payload = { $default: defaultMode === 'remote' ? 'all-remote' : 'all-local' }
+      const ids = Object.keys(out)
+      for (let i = 0; i < ids.length; i += 1) payload[ids[i]] = out[ids[i]]
+      return payload
+    }
+
+    // 冲突侧的展示文本：只显示状态/短 sha/大小等安全描述，绝不输出配置值或疑似密钥。
+    function conflictSideSummary(t, value, deleted) {
+      if (deleted === true) return t('previewConflictDeletedSide')
+      if (value == null) return ''
+      if (typeof value === 'boolean') return value ? t('previewConflictChangedSide') : ''
+      if (typeof value === 'string') {
+        const text = value.trim()
+        if (!text || text.length > 64) return ''
+        if (/sk-|ghp_|github_pat_|AKIA|Bearer\s|PRIVATE KEY|password|passwd|secret|token/i.test(text)) return ''
+        if (/^[0-9a-f]{40}$/i.test(text)) return shortSha(text)
+        if (/^(changed|modified|present|exists|new|added)$/i.test(text)) return t('previewConflictChangedSide')
+        if (/^(deleted|missing|absent|removed)$/i.test(text)) return t('previewConflictDeletedSide')
+        return text
+      }
+      if (typeof value === 'object') {
+        const bits = []
+        if (value.deleted === true) bits.push(t('previewConflictDeletedSide'))
+        else if (value.changed === true || value.modified === true) bits.push(t('previewConflictChangedSide'))
+        const sha = asText(value.sha || value.commitSha || value.hash)
+        if (sha) bits.push(shortSha(sha))
+        const state = asText(value.state || value.status || value.kind)
+        if (state && bits.length === 0 && state.length <= 24) {
+          if (/(change|modif|both)/i.test(state)) bits.push(t('previewConflictChangedSide'))
+          else if (/delet|miss|absent/i.test(state)) bits.push(t('previewConflictDeletedSide'))
+        }
+        const size = value.size != null ? value.size : value.bytes
+        if (size != null && isFinite(Number(size))) bits.push(formatBytes(Number(size)))
+        return bits.join(' · ')
+      }
+      return ''
+    }
+
+    function manualItemText(item) {
+      if (!item) return ''
+      const entry = asText(item.entry)
+      const path = asText(item.path)
+      if (entry && path && entry !== path) return entry + ' · ' + path
+      return path || entry
+    }
+
+    function conflictKeyText(conflict) {
+      if (!conflict) return ''
+      // 只展示名称/路径；后端约定不携带配置值。
+      if (conflict.label) return conflict.label
+      return conflict.key || ''
+    }
+
+    function normalizeRestoreResult(raw) {
+      const data = raw && typeof raw === 'object' ? raw : {}
+      const src = data.result && typeof data.result === 'object' ? data.result : data
+      const warnings = normalizeWarnings(src.warnings !== undefined ? src.warnings : data.warnings)
+      const errors = normalizeWarnings(src.errors !== undefined ? src.errors : data.errors)
+      const changes = Array.isArray(src.changes) ? src.changes : (Array.isArray(data.changes) ? data.changes : [])
+      const conflictsRaw = Array.isArray(src.conflicts) ? src.conflicts : (Array.isArray(data.conflicts) ? data.conflicts : [])
+      const conflicts = []
+      for (let i = 0; i < conflictsRaw.length && conflicts.length < 100; i += 1) {
+        const item = conflictsRaw[i]
+        if (!item || typeof item !== 'object') continue
+        conflicts.push({
+          section: asText(item.section),
+          path: asText(item.path || item.key || item.name),
+          reason: asText(item.reason || item.detail),
+        })
+      }
+      // 兼容两种返回形态：{restored:number, skipped:number} 与 dryRun 的 {changes, conflicts}。
+      const countValue = (value) => {
+        if (Array.isArray(value)) return value.length
+        const n = Number(value)
+        return Number.isFinite(n) && n >= 0 ? n : null
+      }
+      let restored = countValue(src.restored)
+      if (restored == null) restored = changes.filter((item) => item && item.action && item.action !== 'skip').length
+      let skipped = countValue(src.skipped)
+      if (skipped == null) skipped = changes.filter((item) => item && item.action === 'skip').length
+      const needsConfirm = src.needsConfirm === true || src.conflict === true || data.needsConfirm === true || data.conflict === true || conflicts.length > 0
+      return {
+        restored: restored,
+        skipped: skipped,
+        backupId: asText(src.backupId || data.backupId),
+        dryRun: src.dryRun === true || data.dryRun === true,
+        warnings: warnings,
+        errors: errors,
+        changes: changes,
+        conflicts: conflicts,
+        needsConfirm: needsConfirm,
+      }
+    }
+
     /* ------------------------------------------------------------------ */
     /* HTTP client                                                         */
     /* ------------------------------------------------------------------ */
 
-    function makeApiError(code, message) {
+    function makeApiError(code, message, extra) {
       const error = new Error(message)
       error.code = code || 'request-failed'
+      if (extra && typeof extra === 'object') {
+        if (extra.detail !== undefined) error.detail = extra.detail
+        if (extra.status !== undefined) error.status = extra.status
+      }
       return error
     }
 
@@ -1367,7 +2247,12 @@ window.__ModuleLoader__.load({
       }
       if (payload.ok !== true) {
         const detail = payload.error && typeof payload.error === 'object' ? payload.error : {}
-        throw makeApiError(asText(detail.code) || 'http-' + response.status, asText(detail.message) || t('errRequestFailed'))
+        const errorDetail = detail.detail !== undefined ? detail.detail : (payload.detail !== undefined ? payload.detail : detail)
+        throw makeApiError(
+          asText(detail.code) || 'http-' + response.status,
+          asText(detail.message) || t('errRequestFailed'),
+          { detail: errorDetail, status: response.status },
+        )
       }
       return payload.result
     }
@@ -1501,6 +2386,8 @@ window.__ModuleLoader__.load({
       const repoValue = data ? data.repo || '' : ''
       const repoValid = !data || data.repoValid !== false
       const lastSync = data ? data.lastSync : null
+      const remotePoint = data && data.remote ? data.remote : null
+      const lastSyncSha = asText(lastSync && lastSync.commitSha) || asText(remotePoint && remotePoint.commitSha)
       const deviceText = data && data.device ? data.device.name || data.device.id || '' : ''
 
       const tokenInput = h('input', {
@@ -1609,7 +2496,6 @@ window.__ModuleLoader__.load({
       const sectionRows = []
       for (let i = 0; i < SEC_META.length; i += 1) {
         const meta = SEC_META[i]
-        if (HIDDEN_SECTIONS.has(meta.name)) continue
         const item = sections[meta.name] || { enabled: false, defaultEnabled: false }
         if (item.enabled) enabledCount += 1
         const busy = props.sectionBusy === meta.name
@@ -1628,13 +2514,16 @@ window.__ModuleLoader__.load({
             h('div', { className: 'op-toggle-name' },
               t(meta.label),
               item.defaultEnabled ? h('span', { className: 'op-chip' }, t('sectionDefault')) : null,
-              busy ? Spinner() : null))))
+              busy ? Spinner() : null),
+            meta.desc ? h('div', { className: 'op-toggle-desc' }, t(meta.desc)) : null)))
       }
+
       const sectionsBlock = h('div', { className: 'op-sections-block' },
         h('div', { className: 'op-inline', style: { justifyContent: 'space-between' } },
           h('h2', { className: 'op-hero-title' }, t('sectionsTitle')),
-          h('span', { className: 'op-chip', 'data-tone': 'brand' }, t('sectionsEnabled', { on: enabledCount, total: VISIBLE_SECTION_ORDER.length }))),
-        h('div', { className: 'op-section-grid' }, sectionRows))
+          h('span', { className: 'op-chip', 'data-tone': 'brand' }, t('sectionsEnabled', { on: enabledCount, total: SECTION_ORDER.length }))),
+        h('div', { className: 'op-section-grid' }, sectionRows),
+        )
 
       function syncButton(direction) {
         const isPush = direction === 'push'
@@ -1663,7 +2552,7 @@ window.__ModuleLoader__.load({
             'data-tone': lastSync.direction === 'push' ? 'brand' : 'success',
           }, lastSync.direction === 'push' ? t('syncPush') : t('syncPull')),
           h('span', { className: 'op-muted' }, relativeTime(t, lastSync.at)),
-          lastSync.commitSha ? h('span', { className: 'op-chip op-mono' }, shortSha(lastSync.commitSha)) : null))
+          lastSyncSha ? h('span', { className: 'op-chip op-mono' }, shortSha(lastSyncSha)) : null))
       } else {
         syncParts.push(h('div', { className: 'op-status-line' }, h('span', { className: 'op-muted' }, t('never'))))
       }
@@ -1677,6 +2566,12 @@ window.__ModuleLoader__.load({
           h('span', { style: { flex: '1 1 auto' } },
             props.error.message,
             props.error.code ? ' (' + props.error.code + ')' : ''),
+          props.error.backupId && typeof props.onRestoreBackup === 'function' ? h('button', {
+            className: 'op-btn',
+            'data-small': '1',
+            type: 'button',
+            onClick: () => props.onRestoreBackup(props.error.backupId),
+          }, t('undoPullAction')) : null,
           h('button', {
             className: 'op-btn',
             'data-small': '1',
@@ -1750,42 +2645,65 @@ window.__ModuleLoader__.load({
     /* History card                                                        */
     /* ------------------------------------------------------------------ */
 
-    function HistoryCard({ t, history, onRefresh }) {
+    function HistoryCard({ t, history, backups, historyItems, linkedBackupId, hoveredBackupId, onToggleLink, onHoverLink, onRefresh }) {
       const [openWarn, setOpenWarn] = useState(-1)
+      const backupList = Array.isArray(backups) ? backups : []
+      const items = Array.isArray(historyItems) ? historyItems : (Array.isArray(history.items) ? history.items : [])
       let body
       if (history.error) {
         body = h('div', { className: 'op-banner', 'data-tone': 'error' },
           h('span', { style: { flex: '1 1 auto' } }, history.error),
           h('button', { className: 'op-btn', 'data-small': '1', type: 'button', onClick: onRefresh }, t('retry')))
-      } else if (history.loading && history.items.length === 0) {
+      } else if (history.loading && items.length === 0) {
         body = h('div', { className: 'op-loading' }, Spinner(), t('loading'))
-      } else if (history.items.length === 0) {
+      } else if (items.length === 0) {
         body = h('div', { className: 'op-empty' }, h(HistoryIcon, { size: 20 }), t('historyEmpty'))
       } else {
-        body = h('div', { className: 'op-history' }, history.items.map((entry, index) => {
+        body = h('div', { className: 'op-history' }, items.map((entry, index) => {
           const isPush = entry.direction === 'push'
+          const linkedBackup = findBackupForHistory(entry, backupList)
+          const isLinked = !!(linkedBackup && linkedBackupId === linkedBackup.id)
+          const isHoverLinked = !!(linkedBackup && hoveredBackupId === linkedBackup.id)
           const sectionLabels = entry.sections.map((name) => sectionShort(t, name))
           const meta = []
+          // 设备/来源从 chip 移到副标题：历史标题只保留状态、时间、commit、关联与警告，避免折行。
+          const place = isPush
+            ? (entry.device && entry.device.name ? t('historyDeviceName', { name: entry.device.name }) : '')
+            : (entry.sourceDevice && entry.sourceDevice.name
+                ? t('historySourceName', { name: entry.sourceDevice.name })
+                : (entry.device && entry.device.name ? t('historyDeviceName', { name: entry.device.name }) : ''))
+          if (place) meta.push(place)
           if (sectionLabels.length > 0) meta.push(t('historySections', { list: sectionLabels.join(t('listSep')) }))
-          else meta.push(buildHistorySummary(t, entry.summary))
+          else {
+            const summaryText = buildHistorySummary(t, entry.summary)
+            if (summaryText) meta.push(summaryText)
+          }
           if (entry.error) meta.push(entry.error)
           const warnOpen = openWarn === index
-          return h('div', { className: 'op-hist-row', key: entry.at + '-' + index },
+          const statusKey = isPush ? (entry.ok ? 'historyPushOk' : 'historyPushFail') : (entry.ok ? 'historyPullOk' : 'historyPullFail')
+          const statusTone = entry.ok ? (isPush ? 'brand' : 'success') : 'error'
+          return h('div', {
+            className: 'op-hist-row',
+            key: entry.at + '-' + index,
+            'data-paired': linkedBackup ? '1' : undefined,
+            'data-linked': isLinked ? '1' : undefined,
+            'data-hover-linked': isHoverLinked ? '1' : undefined,
+            onMouseEnter: linkedBackup && typeof onHoverLink === 'function' ? () => onHoverLink(linkedBackup.id) : undefined,
+            onMouseLeave: linkedBackup && typeof onHoverLink === 'function' ? () => onHoverLink('') : undefined,
+          },
             h('span', { className: 'op-dot', 'data-tone': entry.ok ? 'success' : 'error' }),
             h('div', { className: 'op-hist-main' },
               h('div', { className: 'op-hist-title' },
-                h('span', { className: 'op-chip', 'data-tone': isPush ? 'brand' : 'success' },
-                  isPush ? t('syncPush') : t('syncPull')),
-                h('span', { className: 'op-chip', 'data-tone': entry.ok ? 'success' : 'error' },
-                  entry.ok ? t('ok') : t('failed')),
-                entry.device && entry.device.name
-                  ? h('span', { className: 'op-chip' }, t('historyDeviceName', { name: entry.device.name }))
-                  : null,
-                entry.sourceDevice && entry.sourceDevice.name
-                  ? h('span', { className: 'op-chip', 'data-tone': 'brand' }, t('historySourceName', { name: entry.sourceDevice.name }))
-                  : null,
+                h('span', { className: 'op-chip', 'data-tone': statusTone }, t(statusKey)),
                 h('span', { className: 'op-muted' }, relativeTime(t, entry.at)),
-                entry.commitSha ? h('span', { className: 'op-chip op-mono' }, t('historyCommit', { sha: shortSha(entry.commitSha) })) : null,
+                entry.commitSha ? h('span', { className: 'op-chip op-mono' }, t('historyCommit', { sha: linkShortSha(entry.commitSha) })) : null,
+                linkedBackup ? h('button', {
+                  className: 'op-chip op-linkbtn',
+                  type: 'button',
+                  'aria-pressed': isLinked ? 'true' : 'false',
+                  title: t('historyBackupLinkTitle', { id: linkedBackup.id }),
+                  onClick: () => { if (typeof onToggleLink === 'function') onToggleLink(linkedBackup.id) },
+                }, t('historyBackupLink')) : null,
                 entry.warnings.length > 0
                   ? h('button', {
                       className: 'op-chip op-warnbtn',
@@ -1964,6 +2882,144 @@ window.__ModuleLoader__.load({
         ? h('div', { className: 'op-hint' }, t('previewExpires', { time: formatDateTime(preview.expiresAt) }))
         : h('div', { className: 'op-hint' }, t('previewExpiredHint'))
 
+      const conflicts = Array.isArray(preview.conflicts) ? preview.conflicts : []
+      const conflictsTotal = Number(preview.conflictsTotal) || conflicts.length
+      const conflictsTruncated = preview.conflictsTruncated === true || conflictsTotal > conflicts.length
+      const resolutions = state.resolutions && typeof state.resolutions === 'object'
+        ? state.resolutions
+        : { defaultMode: 'local', choices: {} }
+      const conflictRows = conflicts.map((conflict, index) => {
+        const blocked = isRemoteConflictBlocked(conflict)
+        const choice = conflictEffectiveChoice(resolutions, conflict)
+        const keyText = conflictKeyText(conflict)
+        const localSide = conflictSideSummary(t, conflict.local, conflict.localDeleted)
+        const remoteSide = conflictSideSummary(t, conflict.remote, conflict.remoteDeleted)
+        const keyId = conflict.id || String(index)
+        return h('div', { className: 'op-conflict-row', key: keyId },
+          h('div', { className: 'op-conflict-main' },
+            h('div', { className: 'op-conflict-meta' },
+              h('span', { className: 'op-chip' }, sectionShort(t, conflict.section || 'settings')),
+              h('span', { className: 'op-chip', 'data-tone': 'warn' }, conflictKindLabel(t, conflict.kind)),
+              conflict.localDeleted ? h('span', { className: 'op-chip', 'data-tone': 'error' }, t('previewConflictLocalDeleted')) : null,
+              conflict.remoteDeleted ? h('span', { className: 'op-chip', 'data-tone': 'warn' }, t('previewConflictRemoteDeleted')) : null),
+            h('div', { className: 'op-conflict-key' }, keyText || '—'),
+            conflict.changedPaths && conflict.changedPaths.length > 0
+              ? h('div', { className: 'op-conflict-side' }, conflict.changedPaths.join(' · '))
+              : null,
+            localSide || remoteSide
+              ? h('div', { className: 'op-conflict-side' },
+                  t('previewConflictSideLocal') + ': ' + (localSide || '—') + ' · ' + t('previewConflictSideRemote') + ': ' + (remoteSide || '—'))
+              : null,
+            blocked
+              ? h('div', { className: 'op-conflict-hint' }, t('previewConflictRemoteBlocked') + ' · ' + t('previewConflictMirrorOffHint'))
+              : null),
+          h('div', { className: 'op-choice-group', role: 'group', 'aria-label': keyText || t('previewConflicts') },
+            h('button', {
+              type: 'button',
+              className: 'op-choice',
+              'data-active': choice === 'local' ? 'true' : 'false',
+              'aria-pressed': choice === 'local' ? 'true' : 'false',
+              disabled: state.busy,
+              onClick: () => props.onSetResolution(conflict.id, 'local'),
+            }, t('previewConflictKeepLocal')),
+            h('button', {
+              type: 'button',
+              className: 'op-choice',
+              'data-active': choice === 'remote' ? 'true' : 'false',
+              'aria-pressed': choice === 'remote' ? 'true' : 'false',
+              disabled: state.busy || blocked,
+              title: blocked ? t('previewConflictRemoteBlocked') : undefined,
+              onClick: () => props.onSetResolution(conflict.id, 'remote'),
+            }, t('previewConflictUseRemote'))))
+      })
+      const conflictBlock = (conflicts.length > 0 || conflictsTotal > 0 || conflictsTruncated)
+        ? h('div', { className: 'op-field' },
+            h('div', { className: 'op-inline', style: { justifyContent: 'space-between' } },
+              h('span', { className: 'op-label' }, t('previewConflicts') + ' · ' + conflictsTotal),
+              h('div', { className: 'op-inline' },
+                h('button', {
+                  className: 'op-btn',
+                  'data-small': '1',
+                  type: 'button',
+                  disabled: state.busy,
+                  onClick: () => props.onSetAllResolutions('local'),
+                }, t('previewConflictAllLocal')),
+                h('button', {
+                  className: 'op-btn',
+                  'data-small': '1',
+                  type: 'button',
+                  disabled: state.busy,
+                  onClick: () => props.onSetAllResolutions('remote'),
+                }, t('previewConflictAllRemote')))),
+            h('div', { className: 'op-hint' }, t('previewConflictsHint')),
+            h('div', { className: 'op-conflict-list' }, conflictRows),
+            conflictsTruncated
+              ? h('div', { className: 'op-hint', 'data-tone': 'warn' }, t('previewConflictTruncated', { shown: conflicts.length, total: conflictsTotal }))
+              : null)
+        : null
+
+      const pinSha = preview.pin ? (preview.pin.shortSha || shortSha(preview.pin.commitSha)) : ''
+      const pinBlock = (pinSha || preview.baselineRevision)
+        ? h('div', { className: 'op-inline' },
+            pinSha
+              ? h('span', {
+                  className: 'op-chip op-mono',
+                  title: preview.pin.commitSha || pinSha,
+                }, t(preview.pin.kind === 'base' ? 'previewPinBase' : 'previewPinCommit', { sha: pinSha }))
+              : null,
+            preview.baselineRevision
+              ? h('span', { className: 'op-chip' }, t('previewBaselineRevision', { rev: preview.baselineRevision }))
+              : null)
+        : null
+
+      const manual = preview.manual || { missing: [], preserved: [] }
+      const manualRows = []
+      function pushManualGroup(key, label, list) {
+        if (!Array.isArray(list) || list.length === 0) return
+        manualRows.push(h('div', { className: 'op-field', key: key },
+          h('span', { className: 'op-label' }, label),
+          h('div', { className: 'op-list' }, list.map((item, index) =>
+            h('div', { className: 'op-list-row', key: index },
+              h('span', { className: 'op-list-path' }, manualItemText(item) || '—'))))))
+      }
+      pushManualGroup('missing', t('previewManualMissing', { n: manual.missing.length }), manual.missing)
+      pushManualGroup('preserved', t('previewManualPreserved', { n: manual.preserved.length }), manual.preserved)
+      const manualBlock = manualRows.length > 0
+        ? h('div', { className: 'op-field' },
+            h('span', { className: 'op-label' }, t('previewManual')),
+            h('div', { className: 'op-hint' }, t('previewManualHint')),
+            manualRows)
+        : null
+
+      const skippedBySource = Array.isArray(preview.skippedBySource) ? preview.skippedBySource : []
+      let skippedSum = 0
+      for (let i = 0; i < skippedBySource.length; i += 1) skippedSum += Number(skippedBySource[i].count) || 0
+      const skippedTotal = Number(preview.skippedTotal) || skippedSum
+      const skippedBlock = skippedBySource.length > 0
+        ? h('div', { className: 'op-field' },
+            h('span', { className: 'op-label' }, t('previewSkippedBySource') + (skippedTotal > 0 ? ' · ' + skippedTotal : '')),
+            h('div', { className: 'op-hint' }, t('previewSkippedBySourceHint', { n: skippedTotal })),
+            h('div', { className: 'op-list' }, skippedBySource.slice(0, 100).map((item, index) =>
+              h('div', { className: 'op-list-row', key: index },
+                h('span', { className: 'op-list-path' }, item.path || item.source || '—'),
+                item.reason ? h('span', { className: 'op-list-detail' }, conflictReasonLabel(t, item.reason) || item.reason) : null,
+                item.count > 1 ? h('span', { className: 'op-chip' }, '×' + item.count) : null))))
+        : null
+
+      const deletions = preview.deletions || { items: [], count: 0 }
+      const deletionBlock = deletions.count > 0
+        ? h('div', { className: 'op-field' },
+            h('span', { className: 'op-label' }, t('previewDeletions') + ' · ' + deletions.count),
+            h('div', { className: 'op-hint' }, t('previewDeletionsHint', { n: deletions.count })),
+            deletions.items.length > 0
+              ? h('div', { className: 'op-list' }, deletions.items.slice(0, 100).map((item, index) =>
+                  h('div', { className: 'op-list-row', key: index },
+                    item.section ? h('span', { className: 'op-chip' }, sectionShort(t, item.section)) : null,
+                    h('span', { className: 'op-list-path' }, item.path || item.key || '—'),
+                    item.reason ? h('span', { className: 'op-list-detail' }, conflictReasonLabel(t, item.reason) || item.reason) : null)))
+              : null)
+        : null
+
       return h('div', {
         className: 'op-overlay',
         onMouseDown: (event) => {
@@ -2001,10 +3057,15 @@ window.__ModuleLoader__.load({
         tokenBlock,
         sourceBlock,
         versionBlock,
+        pinBlock,
+        conflictBlock,
         h('div', { className: 'op-field' },
           h('span', { className: 'op-label' }, t('previewItems') + (items.length > 0 ? ' · ' + items.length : '')),
           itemRows),
         skippedCount > 0 ? h('div', { className: 'op-hint' }, t('previewSkippedHint', { n: skippedCount })) : null,
+        manualBlock,
+        skippedBlock,
+        deletionBlock,
         warnBlock,
         errorBlock,
         expiryBlock),
@@ -2081,6 +3142,213 @@ window.__ModuleLoader__.load({
             h('button', { className: 'op-btn', type: 'button', 'data-primary': 'true', onClick: onNow }, t('restartNow')))))
     }
 
+    function PullResultCard({ t, result, onUndo, onDismiss }) {
+      if (!result) return null
+      const tone = result.ok && !result.rolledBack ? 'success' : 'error'
+      return h('div', { className: 'op-pull-result', 'data-tone': tone },
+        h('span', { className: 'op-pull-result-msg' }, result.message || t('previewOk')),
+        result.backupId && typeof onUndo === 'function' ? h('button', {
+          className: 'op-btn',
+          'data-small': '1',
+          type: 'button',
+          'aria-label': t('undoPullActionAria', { id: result.backupId }),
+          onClick: () => onUndo(result.backupId),
+        }, t('undoPullAction')) : null,
+        h('button', {
+          className: 'op-btn',
+          'data-small': '1',
+          type: 'button',
+          onClick: onDismiss,
+        }, t('pullResultDismiss')))
+    }
+
+    function BackupsCard(props) {
+      const t = props.t
+      const backups = Array.isArray(props.backups) ? props.backups : []
+      const historyItems = Array.isArray(props.historyItems) ? props.historyItems : []
+      const linkedBackupId = props.linkedBackupId || null
+      let body
+      if (props.error) {
+        body = h('div', { className: 'op-banner', 'data-tone': 'error' },
+          h('span', { style: { flex: '1 1 auto' } }, props.error),
+          h('button', { className: 'op-btn', 'data-small': '1', type: 'button', onClick: props.onRefresh }, t('retry')))
+      } else if (props.loading && backups.length === 0) {
+        body = h('div', { className: 'op-loading' }, Spinner(), t('backupsLoading'))
+      } else if (backups.length === 0) {
+        body = h('div', { className: 'op-empty' }, t('backupsEmpty'))
+      } else {
+        body = h('div', { className: 'op-backups' }, backups.map((backup) => {
+          const corrupt = backup.corrupt === true
+          const legacy = backup.legacy === true
+          const ok = backup.ok !== false
+          const restorable = backup.restorable !== false && !corrupt && !legacy
+          const linkedHistory = findHistoryForBackup(backup, historyItems)
+          const isLinked = !!(linkedHistory && linkedBackupId === backup.id)
+          const isHoverLinked = !!(linkedHistory && props.hoveredBackupId === backup.id)
+          const linkedDirection = linkedHistory ? asText(linkedHistory.direction).toLowerCase() : ''
+          const linkedSha = linkShortSha(backupCommitSha(backup) || (linkedHistory ? linkedHistory.commitSha : ''))
+          const meta = []
+          if (backup.createdAt) meta.push(relativeTime(t, backup.createdAt))
+          if (backup.device && backup.device.name) meta.push(t('backupDevice', { name: backup.device.name }))
+          const fileCount = backup.files > 0 ? backup.files : backup.entries
+          if (fileCount > 0) meta.push(t('backupFiles', { n: fileCount }))
+          if (backup.bytes > 0) meta.push(formatBytes(backup.bytes))
+          if (backup.hasSettings) meta.push(t('backupHasSettings'))
+          if (backup.hasPlugins) meta.push(t('backupHasPlugins'))
+          // push 备份已关联历史时，sha 已由关联 chip 展示，不再重复原始 label。
+          if (backup.label && !(linkedHistory && linkedDirection === 'push')) meta.push(backup.label)
+          // 正常备份只靠行首绿点表示状态，不再占一个「正常」chip；异常/旧版才显示状态 chip。
+          const showStatus = legacy || corrupt || !ok
+          const statusLabel = legacy ? t('backupLegacy') : (corrupt ? t('backupCorrupt') : (ok ? t('backupOk') : t('backupFailed')))
+          const statusTone = legacy ? 'idle' : ((corrupt || !ok) ? 'error' : 'success')
+          let linkText = ''
+          if (linkedHistory) {
+            if (linkedDirection === 'push' && linkedSha) linkText = t('backupHistoryLinkPush', { sha: linkedSha })
+            else if (linkedDirection === 'pull') linkText = t('backupHistoryLinkPull')
+            else linkText = t('backupHistoryLink')
+          }
+          return h('div', {
+            className: 'op-backup-row',
+            key: backup.id,
+            'data-paired': linkedHistory ? '1' : undefined,
+            'data-linked': isLinked ? '1' : undefined,
+            'data-hover-linked': isHoverLinked ? '1' : undefined,
+            onMouseEnter: linkedHistory && typeof props.onHoverLink === 'function' ? () => props.onHoverLink(backup.id) : undefined,
+            onMouseLeave: linkedHistory && typeof props.onHoverLink === 'function' ? () => props.onHoverLink('') : undefined,
+          },
+            h('span', { className: 'op-dot', 'data-tone': statusTone }),
+            h('div', { className: 'op-backup-main' },
+              h('div', { className: 'op-backup-title' },
+                h('span', { className: 'op-chip op-mono' }, backup.id),
+                showStatus ? h('span', { className: 'op-chip', 'data-tone': statusTone }, statusLabel) : null,
+                h('span', { className: 'op-chip' }, backupReasonLabel(t, backup)),
+                linkedHistory ? h('button', {
+                  className: 'op-chip op-linkbtn',
+                  type: 'button',
+                  'aria-pressed': isLinked ? 'true' : 'false',
+                  title: t('backupHistoryLinkTitle', { id: backup.id }),
+                  onClick: () => { if (typeof props.onToggleLink === 'function') props.onToggleLink(backup.id) },
+                }, linkText) : null),
+              meta.length > 0 ? h('div', { className: 'op-backup-meta' }, meta.join(' · ')) : null,
+              backup.error ? h('div', { className: 'op-hint', 'data-tone': 'error' }, backup.error) : null,
+              !restorable ? h('div', { className: 'op-hint' }, t('backupNotRestorable')) : null),
+            h('button', {
+              className: 'op-btn',
+              'data-small': '1',
+              type: 'button',
+              disabled: !!props.busy || !restorable,
+              title: !restorable ? t('backupNotRestorable') : t('backupRestoreAria', { id: backup.id }),
+              'aria-label': t('backupRestoreAria', { id: backup.id }),
+              onClick: () => props.onRestore(backup.id),
+            }, props.busy && props.busyId === backup.id ? Spinner() : t('backupRestore')))
+        }))
+      }
+      return h('section', { className: 'op-card' },
+        h('div', { className: 'op-card-head' },
+          h('h2', { className: 'op-card-title' }, t('backupsTitle')),
+          h('span', { className: 'op-card-note' }, t('backupsHint')),
+          h('button', {
+            className: 'op-iconbtn',
+            type: 'button',
+            'aria-label': t('backupsRefresh'),
+            title: t('backupsRefresh'),
+            disabled: props.loading,
+            onClick: props.onRefresh,
+          }, props.loading ? Spinner() : h(RefreshIcon, { size: 14 }))),
+        body)
+    }
+
+    function RestoreDialog(props) {
+      const t = props.t
+      const state = props.state || {}
+      const backupId = state.backupId || ''
+      const phase = state.phase || 'confirm'
+      const busy = phase === 'previewing' || phase === 'busy'
+      const titleKey = state.purpose === 'undo' ? 'restoreTitleUndo' : 'restoreTitleBackup'
+      const bodyKey = state.purpose === 'undo' ? 'restoreConfirmBodyUndo' : 'restoreConfirmBody'
+      const preview = state.preview && typeof state.preview === 'object' ? state.preview : null
+      const conflictPhase = phase === 'conflict' || state.conflict === true
+      const bodyParts = []
+      if (phase === 'previewing') {
+        bodyParts.push(h('p', { key: 'p' }, t('restorePreviewing')))
+      } else if (phase === 'busy') {
+        bodyParts.push(h('p', { key: 'p' }, Spinner(), ' ', t('restoreRunning')))
+      } else if (conflictPhase) {
+        bodyParts.push(h('div', { key: 'err', className: 'op-banner', 'data-tone': 'warn' },
+          h('span', { style: { flex: '1 1 auto' } },
+            state.error || t('errorRestoreConflict'),
+            state.errorCode ? ' (' + state.errorCode + ')' : '')))
+        bodyParts.push(h('p', { key: 'hint' }, t('restoreForceHint')))
+      } else if (phase === 'error') {
+        bodyParts.push(h('div', { key: 'err', className: 'op-banner', 'data-tone': 'error' },
+          h('span', { style: { flex: '1 1 auto' } },
+            state.error || t('restoreFailed'),
+            state.errorCode ? ' (' + state.errorCode + ')' : '')))
+      } else {
+        bodyParts.push(h('p', { key: 'p' }, t(bodyKey, { id: backupId })))
+      }
+      if (preview && (phase === 'confirm' || conflictPhase)) {
+        const restored = Number(preview.restored) || 0
+        const skipped = Number(preview.skipped) || 0
+        if (restored > 0 || skipped > 0 || conflictPhase) {
+          bodyParts.push(h('p', { key: 'counts', className: 'op-hint' }, t('restorePreviewCounts', { restored: restored, skipped: skipped })))
+        }
+        const conflictList = Array.isArray(preview.conflicts) ? preview.conflicts : []
+        if (conflictList.length > 0) {
+          bodyParts.push(h('div', { key: 'conflicts', className: 'op-warn-list' },
+            h('div', { className: 'op-hint' }, t('restoreConflictsTitle', { n: conflictList.length })),
+            conflictList.slice(0, 20).map((item, index) => h('div', { key: 'c' + index },
+              (item.section ? item.section + '/' : '') + (item.path || '') + (item.reason ? ' — ' + item.reason : '')))))
+        }
+        const errList = normalizeWarnings(preview.errors)
+        if (errList.length > 0) {
+          bodyParts.push(h('div', { key: 'perr', className: 'op-warn-list' },
+            h('div', { className: 'op-hint', 'data-tone': 'error' }, t('restoreErrors', { n: errList.length })),
+            errList.map((item, index) => h('div', { key: 'e' + index }, item.message))))
+        }
+        const warnList = normalizeWarnings(preview.warnings)
+        if (warnList.length > 0) {
+          bodyParts.push(h('div', { key: 'warn', className: 'op-warn-list' },
+            h('div', { className: 'op-hint' }, t('restoreWarnings')),
+            warnList.map((warning, index) => h('div', { key: index }, (warning.code ? warning.code + ': ' : '') + warning.message))))
+        }
+      }
+      let actions
+      if (conflictPhase) {
+        actions = [
+          h('button', { key: 'cancel', className: 'op-btn', type: 'button', disabled: busy, onClick: props.onCancel }, t('cancel')),
+          h('button', { key: 'force', className: 'op-btn', 'data-primary': '1', type: 'button', disabled: busy, onClick: props.onForce }, busy ? Spinner() : t('restoreForce')),
+        ]
+      } else if (phase === 'error') {
+        actions = [
+          h('button', { key: 'cancel', className: 'op-btn', type: 'button', disabled: busy, onClick: props.onCancel }, t('cancel')),
+          h('button', { key: 'retry', className: 'op-btn', 'data-primary': '1', type: 'button', disabled: busy, onClick: props.onRetry }, t('retry')),
+        ]
+      } else {
+        actions = [
+          h('button', { key: 'cancel', className: 'op-btn', type: 'button', disabled: busy, onClick: props.onCancel }, t('cancel')),
+          h('button', { key: 'confirm', className: 'op-btn', 'data-primary': '1', type: 'button', disabled: busy, onClick: props.onConfirm }, busy ? Spinner() : t('restoreConfirm')),
+        ]
+      }
+      return h('div', {
+        className: 'op-overlay',
+        role: 'dialog',
+        'aria-modal': 'true',
+        'aria-label': t(titleKey),
+        onMouseDown: (event) => {
+          if (event.target === event.currentTarget && !busy) props.onCancel()
+        },
+      },
+        h('div', { className: 'op-dialog', style: { maxWidth: '520px' }, onClick: (event) => { event.stopPropagation() } },
+          h('div', { className: 'op-dialog-head' },
+            h('h2', { className: 'op-dialog-title' }, t(titleKey),
+              backupId ? h('span', { className: 'op-chip op-mono' }, backupId) : null)),
+          h('div', { className: 'op-dialog-body' },
+            h('div', { className: 'op-restore-body' }, bodyParts)),
+          h('div', { className: 'op-dialog-foot' }, actions)))
+    }
+
+
     function OnePackPanel(rawProps) {
       const props = rawProps || {}
       const t = pickT(props.t)
@@ -2096,6 +3364,12 @@ window.__ModuleLoader__.load({
       const [bgJob, setBgJob] = useState(null)
       const [restartPrompt, setRestartPrompt] = useState(false)
       const [toasts, setToasts] = useState([])
+      const [pullResult, setPullResult] = useState(null)
+      const [restoreDialog, setRestoreDialog] = useState(null)
+      const [backupsBusy, setBackupsBusy] = useState(false)
+      const [backupsError, setBackupsError] = useState(null)
+      const [linkedBackupId, setLinkedBackupId] = useState(null)
+      const [hoveredBackupId, setHoveredBackupId] = useState(null)
 
       const tRef = useRef(t)
       tRef.current = t
@@ -2114,6 +3388,24 @@ window.__ModuleLoader__.load({
 
       const dismissToast = useCallback((id) => {
         setToasts((prev) => prev.filter((item) => item.id !== id))
+      }, [])
+
+      // 备份 ↔ 历史联动：再次点击同一备份取消选中。
+      const toggleLinkBackup = useCallback((id) => {
+        const target = asText(id)
+        if (!target) return
+        if (linkedBackupId === target) {
+          // 取消时顺手清掉悬停高亮：指针还停在行上，否则会看起来像没取消。
+          setLinkedBackupId(null)
+          setHoveredBackupId(null)
+        } else {
+          setLinkedBackupId(target)
+        }
+      }, [linkedBackupId])
+
+      // 悬停任一侧的成对记录时临时高亮这一对；离开即取消，不影响点击固定的联动。
+      const hoverLinkBackup = useCallback((id) => {
+        setHoveredBackupId(asText(id) || null)
       }, [])
 
       useEffect(() => () => {
@@ -2150,8 +3442,23 @@ window.__ModuleLoader__.load({
           if (seq !== statusSeq.current) return
           const data = normalizeStatus(raw)
           data.sections = normalizeSections(data.sectionsRaw, normalizeSectionsMeta(rawSections))
+          // 兼容：旧后端 /status 不带 backups 时，退回 GET /backups?limit=10；失败不影响主流程。
+          const hasBackupsField = !!(raw && typeof raw === 'object'
+            && (raw.backups !== undefined || (raw.state && raw.state.backups !== undefined)))
+          if (!hasBackupsField) {
+            try {
+              const backupsRaw = await api('backups?limit=10', {}, tCurrent)
+              if (seq !== statusSeq.current) return
+              data.backups = normalizeBackupList(backupsRaw)
+            } catch (backupsError) {
+              data.backups = []
+            }
+          }
           setStatus({ loading: false, error: null, data: data })
           setSectionsOverride(null)
+          setMirrorOverride(null)
+          setAllowOverride(null)
+          setBackupsError(null)
         } catch (error) {
           if (seq !== statusSeq.current) return
           const message = errorMessage(tRef.current, error, 'errStatusLoad')
@@ -2184,6 +3491,7 @@ window.__ModuleLoader__.load({
 
       const data = status.data
       const sections = sectionsOverride || (data && data.sections) || normalizeSections(null, null)
+      const backups = data && Array.isArray(data.backups) ? data.backups : []
       const canSync = !!(data && data.repo && data.hasToken && data.repoValid !== false)
 
       // 预览计划约 10 分钟过期；等到期后自动刷新一次状态，避免顶部遗留「有未执行的计划」。
@@ -2222,6 +3530,146 @@ window.__ModuleLoader__.load({
         }
       }
 
+      const loadBackups = useCallback(async () => {
+        setBackupsBusy(true)
+        setBackupsError(null)
+        try {
+          const raw = await api('backups?limit=10', {}, tRef.current)
+          const list = normalizeBackupList(raw)
+          setStatus((prev) => (prev.data ? Object.assign({}, prev, { data: Object.assign({}, prev.data, { backups: list }) }) : prev))
+        } catch (error) {
+          setBackupsError(errorMessage(tRef.current, error, 'backupsLoadFailed'))
+        } finally {
+          setBackupsBusy(false)
+        }
+      }, [])
+
+      function setRestoreFailure(current, error) {
+        const code = error && error.code ? error.code : ''
+        if (code === 'RESTORE_CONFLICT') {
+          setRestoreDialog((prev) => (prev ? Object.assign({}, prev, {
+            phase: 'conflict',
+            conflict: true,
+            busy: false,
+            error: errorMessage(tRef.current, error, 'errorRestoreConflict'),
+            errorCode: code,
+          }) : prev))
+          return
+        }
+        setRestoreDialog((prev) => (prev ? Object.assign({}, prev, {
+          phase: 'error',
+          busy: false,
+          error: errorMessage(tRef.current, error, 'restoreFailed'),
+          errorCode: code,
+        }) : prev))
+      }
+
+      async function beginRestore(backupId, purpose) {
+        if (!backupId) return
+        setRestoreDialog({
+          backupId: backupId,
+          purpose: purpose === 'undo' ? 'undo' : 'backup',
+          phase: 'previewing',
+          busy: true,
+          preview: null,
+          conflict: false,
+          error: null,
+          errorCode: null,
+        })
+        try {
+          // 先 dryRun 预览恢复内容；有冲突时再进入确认/强制恢复流程。
+          const raw = await api('backups/restore', { method: 'POST', body: { backupId: backupId, dryRun: true } }, tRef.current)
+          const res = normalizeRestoreResult(raw)
+          setRestoreDialog((prev) => (prev ? Object.assign({}, prev, {
+            phase: res.needsConfirm ? 'conflict' : 'confirm',
+            conflict: res.needsConfirm,
+            busy: false,
+            preview: res,
+            error: res.needsConfirm ? tRef.current('errorRestoreConflict') : null,
+            errorCode: res.needsConfirm ? 'RESTORE_CONFLICT' : null,
+          }) : prev))
+        } catch (error) {
+          setRestoreFailure(null, error)
+        }
+      }
+
+      async function executeRestore(force) {
+        const current = restoreDialog
+        if (!current || !current.backupId) return
+        const backupId = current.backupId
+        setRestoreDialog((prev) => (prev ? Object.assign({}, prev, { phase: 'busy', busy: true, error: null, errorCode: null }) : prev))
+        try {
+          const body = { backupId: backupId }
+          if (force) body.force = true
+          const raw = await api('backups/restore', { method: 'POST', body: body }, tRef.current)
+          const res = normalizeRestoreResult(raw)
+          if (!force && res.needsConfirm) {
+            setRestoreDialog((prev) => (prev ? Object.assign({}, prev, {
+              phase: 'conflict',
+              conflict: true,
+              busy: false,
+              preview: res,
+              error: tRef.current('errorRestoreConflict'),
+              errorCode: 'RESTORE_CONFLICT',
+            }) : prev))
+            return
+          }
+          const tCurrent = tRef.current
+          const baseDone = (res.restored || res.skipped)
+            ? tCurrent('restoreDone', { id: backupId, restored: res.restored, skipped: res.skipped })
+            : tCurrent('restoreDoneShort', { id: backupId })
+          const issues = []
+          for (let i = 0; i < res.errors.length; i += 1) issues.push(res.errors[i].message)
+          for (let i = 0; i < res.warnings.length; i += 1) issues.push(res.warnings[i].message)
+          if (res.errors.length > 0) {
+            // 恢复过程中有失败项：留在弹窗里展示明细，允许重试；同时刷新状态。
+            setRestoreDialog((prev) => (prev ? Object.assign({}, prev, {
+              phase: 'error',
+              busy: false,
+              error: tCurrent('restoreErrors', { n: res.errors.length }) + '：' + res.errors.map((item) => item.message).join('；'),
+              errorCode: 'RESTORE_FAILED',
+            }) : prev))
+            pushToast('error', baseDone + (issues.length > 0 ? ' · ' + issues.join('；') : ''))
+            await loadStatus(false)
+            await loadHistory(false)
+            return
+          }
+          pushToast('success', issues.length > 0 ? baseDone + ' · ' + issues.join('；') : baseDone)
+          setRestoreDialog(null)
+          setPullResult((prev) => (prev && prev.backupId === backupId ? null : prev))
+          await loadStatus(false)
+          await loadHistory(false)
+        } catch (error) {
+          setRestoreFailure(current, error)
+        }
+      }
+
+      function closeRestoreDialog() {
+        setRestoreDialog(null)
+      }
+
+      function setResolution(id, choice) {
+        if (!id) return
+        setDialog((current) => {
+          if (!current) return current
+          const prev = current.resolutions && typeof current.resolutions === 'object'
+            ? current.resolutions
+            : { defaultMode: 'local', choices: {} }
+          const choices = Object.assign({}, prev.choices && typeof prev.choices === 'object' ? prev.choices : {})
+          if (choice === 'remote' || choice === 'local') choices[id] = choice
+          return Object.assign({}, current, {
+            resolutions: { defaultMode: prev.defaultMode === 'remote' ? 'remote' : 'local', choices: choices },
+          })
+        })
+      }
+
+      function setAllResolutions(mode) {
+        const defaultMode = mode === 'remote' ? 'remote' : 'local'
+        setDialog((current) => (current ? Object.assign({}, current, {
+          resolutions: { defaultMode: defaultMode, choices: {} },
+        }) : current))
+      }
+
       async function runPreview(direction, sourceDevice, ref) {
         if (previewBusy) return
         setPreviewBusy(direction)
@@ -2245,8 +3693,14 @@ window.__ModuleLoader__.load({
           const summary = preview.summary || {}
           const hasItems = Array.isArray(preview.items) && preview.items.length > 0
           const hasWarnings = Array.isArray(preview.warnings) && preview.warnings.length > 0
-          // 拉取计划里没有任何可执行动作（全是内容一致的跳过项）：直接丢弃计划，只提示。
-          if (direction === 'pull' && !hasItems && !hasWarnings && summary.noData !== true) {
+          const hasConflicts = Array.isArray(preview.conflicts) && preview.conflicts.length > 0
+          const hasDeletions = !!(preview.deletions && Number(preview.deletions.count) > 0)
+          const manual = preview.manual || { missing: [], preserved: [] }
+          const hasManual = (Array.isArray(manual.missing) && manual.missing.length > 0)
+            || (Array.isArray(manual.preserved) && manual.preserved.length > 0)
+          const hasSkippedList = Array.isArray(preview.skippedBySource) && preview.skippedBySource.length > 0
+          // 拉取计划里没有任何可执行动作（全是内容一致的跳过项，且没有手工/跳过明细）：直接丢弃计划，只提示。
+          if (direction === 'pull' && !hasItems && !hasWarnings && !hasConflicts && !hasDeletions && !hasManual && !hasSkippedList && summary.noData !== true) {
             await discardPendingPreview(preview.token)
             const skipped = Number(summary.totals && summary.totals.skipped) || 0
             let text = t('previewNothingToPull')
@@ -2254,7 +3708,16 @@ window.__ModuleLoader__.load({
             pushToast('success', text)
             return
           }
-          setDialog({ direction: direction, preview: preview, force: false, busy: false, error: null, errorCode: null })
+          setDialog({
+            direction: direction,
+            preview: preview,
+            force: false,
+            busy: false,
+            error: null,
+            errorCode: null,
+            tone: 'error',
+            resolutions: { defaultMode: 'local', choices: {} },
+          })
         } catch (error) {
           setSyncError({
             message: errorMessage(t, error, 'syncPreviewFailed'),
@@ -2306,6 +3769,11 @@ window.__ModuleLoader__.load({
           // 执行放到宿主后台任务：界面立即恢复可用，通过轮询拿结果。
           const body = { direction: direction, token: previewToken }
           if (force && direction === 'push') body.force = true
+          if (direction === 'pull') {
+            // 冲突处理方式：默认保留本机；逐项/全部选择转成后端 resolutions 形态。
+            const resolutions = buildResolutionsPayload(dialog.preview, dialog.resolutions)
+            if (resolutions !== undefined) body.resolutions = resolutions
+          }
           const started = await api('sync/start', { method: 'POST', body: body }, t)
           const startedJob = started && started.job ? started.job : started
           const jobId = startedJob && startedJob.id ? startedJob.id : ''
@@ -2318,31 +3786,25 @@ window.__ModuleLoader__.load({
         } catch (error) {
           const code = error && error.code ? error.code : ''
           if (code === 'REMOTE_AHEAD' && direction === 'push') {
-            // The preview token is single-use, so recover by building a forced plan
-            // and asking the user to confirm that one instead of retrying blindly.
-            try {
-              const forcedRaw = await api('sync', {
-                method: 'POST',
-                body: Object.assign(
-                  { direction: direction, phase: 'preview', force: true },
-                  dialog.preview && dialog.preview.sourceDeviceId ? { sourceDevice: dialog.preview.sourceDeviceId } : {},
-                ),
-              }, t)
-              const forcedPreview = normalizePreview(forcedRaw, direction)
-              setDialog({
-                direction: direction,
-                preview: forcedPreview,
-                force: true,
-                busy: false,
-                error: t('remoteAheadHint'),
-                errorCode: code,
-                tone: 'warn',
-              })
-              pushToast('error', t('remoteAheadHint'))
-              return
-            } catch (previewError) {
-              /* fall through and surface the original execute error */
-            }
+            // 不再自动强制重放计划：单次计划 token 已失效，明确提示用户重新生成计划并确认。
+            setDialog((current) => (current ? Object.assign({}, current, {
+              busy: false,
+              error: t('remoteAheadRePreview'),
+              errorCode: code,
+              tone: 'warn',
+              force: false,
+            }) : current))
+            pushToast('error', t('remoteAheadRePreview'))
+            return
+          }
+          if (code === 'PREVIEW_STALE' || code === 'REMOTE_CHANGED' || code === 'PIN_STALE') {
+            setDialog((current) => (current ? Object.assign({}, current, {
+              busy: false,
+              error: t('previewStaleRePreview'),
+              errorCode: code,
+              tone: 'error',
+            }) : current))
+            return
           }
           setDialog((current) => (current
             ? Object.assign({}, current, {
@@ -2358,12 +3820,45 @@ window.__ModuleLoader__.load({
       function handleOutcome(raw, direction) {
         const outcome = normalizeOutcome(raw)
         setSyncError(null)
-        pushToast('success', buildSuccessText(t, outcome))
+        const failed = outcome.rolledBack || !!outcome.error || outcome.ok === false
+        if (failed) {
+          // 拉取失败/部分失败/已回滚：若带 backupId 提供「撤销本次拉取」恢复入口。
+          const firstWarning = outcome.warnings.length > 0 ? outcome.warnings[0].message : ''
+          const message = outcome.error || firstWarning || (outcome.rolledBack ? t('pullResultRolledBack') : t('bgFailed'))
+          const code = outcome.errorCode || (outcome.rolledBack ? 'PULL_FAILED_ROLLED_BACK' : '')
+          pushToast('error', message)
+          setSyncError({ message: message, code: code, direction: direction, backupId: outcome.backupId || '' })
+          if (outcome.backupId) {
+            let extra = ''
+            if (outcome.rolledBack) extra = ' · ' + t('pullResultRolledBack')
+            setPullResult({
+              ok: false,
+              backupId: outcome.backupId,
+              rolledBack: outcome.rolledBack,
+              message: t('pullResultFailed', { id: outcome.backupId }) + extra,
+              at: new Date().toISOString(),
+            })
+          }
+        } else {
+          pushToast('success', buildSuccessText(t, outcome))
+          if (direction === 'pull' && outcome.backupId) {
+            pushToast('success', t('pullResultSuccess', { id: outcome.backupId }))
+            setPullResult({
+              ok: true,
+              backupId: outcome.backupId,
+              commitSha: outcome.commitSha,
+              message: t('pullResultSuccess', { id: outcome.backupId }),
+              at: new Date().toISOString(),
+            })
+          } else if (direction === 'pull') {
+            setPullResult(null)
+          }
+        }
         const imported = outcome.applied && outcome.applied.sessions && Number(outcome.applied.sessions.imported)
         if (Number.isFinite(imported) && imported > 0) {
           pushToast('success', interpolate(t('importedSessions'), { count: imported }))
         }
-        if (outcome.applied && outcome.applied.restartRequired === true) setRestartPrompt(true)
+        if (outcome.restartRequired || (outcome.applied && outcome.applied.restartRequired === true)) setRestartPrompt(true)
         void loadStatus(false)
         void loadHistory(false)
         void direction
@@ -2395,8 +3890,26 @@ window.__ModuleLoader__.load({
               return
             }
             if (job.status === 'failed') {
-              const message = job.error && job.error.message ? job.error.message : tRef.current('bgFailed')
-              setSyncError({ message: message, code: (job.error && job.error.code) || '', direction: direction })
+              const errObj = job.error && typeof job.error === 'object' ? job.error : {}
+              const resultObj = job.result && typeof job.result === 'object' ? job.result : {}
+              const resultErr = resultObj.error && typeof resultObj.error === 'object' ? resultObj.error : {}
+              const errDetail = errObj.detail && typeof errObj.detail === 'object' ? errObj.detail : (resultErr.detail && typeof resultErr.detail === 'object' ? resultErr.detail : null)
+              const code = asText(errObj.code || resultErr.code || job.errorCode || resultObj.errorCode)
+              const rawMessage = asText(errObj.message || resultErr.message || (typeof job.error === 'string' ? job.error : '') || job.message)
+              // 错误响应里若没有结构化 backupId，则从消息中的备份 ID 兜底提取（用于失败后恢复入口）。
+              const backupId = asText(errObj.backupId || resultErr.backupId || (errDetail && errDetail.backupId) || job.backupId || resultObj.backupId || (rawMessage.match(/[0-9]{14}-[a-f0-9]{6}/) || [])[0])
+              const message = code ? errorMessage(tRef.current, { code: code, message: rawMessage }, 'bgFailed') : (rawMessage || tRef.current('bgFailed'))
+              const rolledBack = code === 'PULL_FAILED_ROLLED_BACK' || resultObj.rolledBack === true
+              setSyncError({ message: message, code: code || '', direction: direction, backupId: backupId })
+              if (backupId && direction === 'pull') {
+                setPullResult({
+                  ok: false,
+                  backupId: backupId,
+                  rolledBack: rolledBack,
+                  message: tRef.current('pullResultFailed', { id: backupId }) + (rolledBack ? ' · ' + tRef.current('pullResultRolledBack') : ''),
+                  at: new Date().toISOString(),
+                })
+              }
               pushToast('error', message)
               return
             }
@@ -2437,22 +3950,51 @@ window.__ModuleLoader__.load({
             t: t,
             data: data,
             canSync: canSync,
-            busyDirection: previewBusy,
+            busyDirection: previewBusy || (data && data.syncBusy ? 'sync' : null),
             error: syncError,
             schedule: data ? data.schedule : null,
             sections: sections,
             sectionBusy: sectionBusy,
             onToggleSection: (name) => { void toggleSection(name) },
             onPreview: (direction) => { void runPreview(direction) },
+            onRestoreBackup: (backupId) => { void beginRestore(backupId, 'undo') },
             pushToast: pushToast,
             onChanged: () => { void loadStatus(false) },
             onTokenRemoved: () => { setSyncError(null); void loadStatus(false) },
           }),
-          h(HistoryCard, {
+          h(PullResultCard, {
             t: t,
-            history: history,
-            onRefresh: () => { void loadHistory(false) },
-          }))
+            result: pullResult,
+            onUndo: (backupId) => { void beginRestore(backupId, 'undo') },
+            onDismiss: () => setPullResult(null),
+          }),
+          h('div', { className: 'op-records' },
+            h(BackupsCard, {
+              t: t,
+              backups: backups,
+              historyItems: history.items,
+              linkedBackupId: linkedBackupId,
+              hoveredBackupId: hoveredBackupId,
+              onToggleLink: toggleLinkBackup,
+              onHoverLink: hoverLinkBackup,
+              loading: backupsBusy,
+              error: backupsError,
+              busy: !!(restoreDialog && (restoreDialog.phase === 'previewing' || restoreDialog.phase === 'busy')),
+              busyId: restoreDialog && restoreDialog.backupId ? restoreDialog.backupId : '',
+              onRefresh: () => { void loadBackups() },
+              onRestore: (backupId) => { void beginRestore(backupId, 'backup') },
+            }),
+            h(HistoryCard, {
+              t: t,
+              history: history,
+              backups: backups,
+              historyItems: history.items,
+              linkedBackupId: linkedBackupId,
+              hoveredBackupId: hoveredBackupId,
+              onToggleLink: toggleLinkBackup,
+              onHoverLink: hoverLinkBackup,
+              onRefresh: () => { void loadHistory(false) },
+            })))
       }
 
       return h(React.Fragment, null,
@@ -2493,6 +4035,8 @@ window.__ModuleLoader__.load({
           onClose: closeDialog,
           onToggleForce: toggleForce,
           onConfirm: () => { void confirmExecute() },
+          onSetResolution: setResolution,
+          onSetAllResolutions: setAllResolutions,
           onSelectSource: (value) => { void runPreview('pull', value) },
           onSelectVersion: (value) => {
             const keepSource = dialog.preview && dialog.preview.sourceDeviceId ? dialog.preview.sourceDeviceId : ''
@@ -2500,8 +4044,26 @@ window.__ModuleLoader__.load({
           },
           onRebuild: () => {
             const direction = dialog.direction
+            const previous = dialog.preview || {}
+            const selfId = data && data.device && data.device.id ? String(data.device.id) : ''
+            let source = ''
+            if (direction === 'pull' && previous.sourceDeviceId) {
+              source = String(previous.sourceDeviceId) === selfId ? 'self' : previous.sourceDeviceId
+            }
+            const ref = direction === 'pull' ? (previous.ref || '') : ''
             setDialog(null)
-            void runPreview(direction)
+            void runPreview(direction, source, ref)
+          },
+        }) : null,
+        restoreDialog ? h(RestoreDialog, {
+          t: t,
+          state: restoreDialog,
+          onCancel: closeRestoreDialog,
+          onConfirm: () => { void executeRestore(false) },
+          onForce: () => { void executeRestore(true) },
+          onRetry: () => {
+            const current = restoreDialog
+            if (current && current.backupId) void beginRestore(current.backupId, current.purpose)
           },
         }) : null,
         restartPrompt ? h(RestartDialog, {
@@ -2569,6 +4131,8 @@ window.__ModuleLoader__.load({
       inject: ['slots', 'locale'],
       /** Exposed for bundle smoke tests: every UI label exists in both languages. */
       dictionaries: { zh: ZH, en: EN },
+      /** Exposed for bundle smoke tests: pure backup/history linkage helpers. */
+      linkHelpers: { parseBackupLabel, shortBackupToken, backupCommitSha, backupDirection, findBackupForHistory, findHistoryForBackup },
       apply(ctx) {
         if (typeof ctx.effect === 'function') {
           ctx.effect(() => ensureStyles(), 'dsh-one-pack: styles')

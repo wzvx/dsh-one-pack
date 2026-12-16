@@ -29,6 +29,9 @@ test('normalizeSchedule fills defaults and rejects garbage', () => {
   assert.equal(empty.lastRunAt, null);
   assert.equal(empty.lastError, '');
   assert.equal(empty.lastOk, null);
+  assert.equal(empty.attempts, 0);
+  assert.equal(empty.nextRetryAt, null);
+  assert.equal(empty.lastAttemptAt, null);
 
   const given = normalizeSchedule({
     enabled: true,
@@ -37,14 +40,21 @@ test('normalizeSchedule fills defaults and rejects garbage', () => {
     lastRunAt: '2026-01-05T10:00:00.000Z',
     lastError: 'boom',
     lastOk: false,
+    attempts: 0,
+    nextRetryAt: null,
+    lastAttemptAt: null,
   });
   assert.deepEqual(given, {
     enabled: true,
     time: '07:05',
-    direction: 'pull',
+    // 定时任务只推送：旧 state 里的 direction:'pull' 读取时归一为 push
+    direction: 'push',
     lastRunAt: '2026-01-05T10:00:00.000Z',
     lastError: 'boom',
     lastOk: false,
+    attempts: 0,
+    nextRetryAt: null,
+    lastAttemptAt: null,
   });
 
   const bad = normalizeSchedule({ enabled: 'yes', time: '25:99', direction: 'sideways', lastOk: 'nope' });
@@ -116,7 +126,13 @@ test('updateSchedule validates and persists', async () => {
     await assert.rejects(() => engine.updateSchedule({ time: '25:00' }), (err) => err.code === 'INVALID_SCHEDULE');
     await assert.rejects(() => engine.updateSchedule({ enabled: 'yes' }), (err) => err.code === 'INVALID_SCHEDULE');
     await assert.rejects(() => engine.updateSchedule({ direction: 'both' }), (err) => err.code === 'INVALID_SCHEDULE');
+    await assert.rejects(
+      () => engine.updateSchedule({ direction: 'pull' }),
+      (err) => err.code === 'INVALID_SCHEDULE',
+      '定时任务只支持自动推送，pull 更新应被拒绝',
+    );
     assert.equal(store.read().schedule.time, '18:00');
+    assert.equal(store.read().schedule.direction, 'push');
   } finally {
     cleanup();
   }
@@ -140,6 +156,37 @@ test('tickSchedule is a no-op before the scheduled time and records failures', a
     assert.equal(state.schedule.lastOk, false);
     assert.match(state.schedule.lastError, /NO_TOKEN/);
     assert.equal(await engine.tickSchedule(new Date(2026, 0, 5, 18, 30)), null);
+  } finally {
+    cleanup();
+  }
+});
+
+test('tickSchedule always runs a push, never a pull', async () => {
+  const { store, cleanup } = tempState();
+  try {
+    store.update((current) => ({
+      ...current,
+      repo: 'octo/one-pack',
+      schedule: { ...current.schedule, enabled: true, time: '18:00' },
+    }));
+    const engine = new SyncEngine({ store, svc: {} });
+    const calls = [];
+    engine.openCloud = async () => ({ state: store.read(), cloud: {} });
+    engine.effectiveSections = () => ['skills'];
+    engine.executePush = async () => {
+      calls.push('push');
+      return { direction: 'push', commitSha: 'abc1234', sections: ['skills'], summary: { files: 0 }, warnings: [] };
+    };
+    engine.executePull = async () => {
+      calls.push('pull');
+      return { direction: 'pull' };
+    };
+    const result = await engine.tickSchedule(new Date(2026, 0, 5, 18, 0));
+    assert.deepEqual(calls, ['push'], '到点只应执行自动推送');
+    assert.equal(result.direction, 'push');
+    const state = store.read();
+    assert.equal(state.schedule.lastOk, true);
+    assert.equal(state.schedule.direction, 'push');
   } finally {
     cleanup();
   }

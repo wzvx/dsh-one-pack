@@ -5,7 +5,7 @@
 import { readFileSync } from 'node:fs';
 import { parseRepo } from './lib/cloud.mjs';
 import { OnePackError, SyncEngine } from './lib/orchestrator.mjs';
-import { SECTIONS, StateStore, normalizeAllowSecrets } from './lib/state.mjs';
+import { SECTIONS, StateStore } from './lib/state.mjs';
 import { formatBytes, nowIso } from './lib/util.mjs';
 
 export const name = 'dsh-one-pack';
@@ -42,6 +42,28 @@ const TOOL_ERROR_CODES = new Set([
   'REF_MISMATCH',
   'BAD_JSON',
   'BODY_TOO_LARGE',
+  'INVALID_RESOLUTION',
+  'BACKUP_FAILED',
+  'BACKUP_VERIFY_FAILED',
+  'PULL_FAILED_ROLLED_BACK',
+  'PULL_ROLLBACK_FAILED',
+  'PREVIEW_STALE',
+  'REMOTE_CHANGED',
+  'RESTORE_FAILED',
+  'RESTORE_CONFLICT',
+]);
+
+const CONFLICT_CODES = new Set([
+  'PREVIEW_STALE',
+  'REMOTE_CHANGED',
+  'RESTORE_CONFLICT',
+]);
+const SERVER_ERROR_CODES = new Set([
+  'BACKUP_FAILED',
+  'BACKUP_VERIFY_FAILED',
+  'PULL_FAILED_ROLLED_BACK',
+  'PULL_ROLLBACK_FAILED',
+  'RESTORE_FAILED',
 ]);
 
 function pluginVersion() {
@@ -86,6 +108,8 @@ async function readBody(req) {
 }
 
 function statusOf(err) {
+  if (err instanceof OnePackError && CONFLICT_CODES.has(err.code)) return 409;
+  if (err instanceof OnePackError && SERVER_ERROR_CODES.has(err.code)) return 500;
   if (err instanceof OnePackError && TOOL_ERROR_CODES.has(err.code)) return 400;
   if (err?.code === 'NO_TOKEN' || err?.code === 'CONFIG') return 400;
   return 500;
@@ -126,7 +150,12 @@ function summaryLine(summary) {
 
 function warningsText(warnings) {
   if (!Array.isArray(warnings) || warnings.length === 0) return '';
-  return `\n警告：\n${warnings.map((item) => `- [${item.code}] ${item.message}`).join('\n')}`;
+  return `\n警告：\n${warnings
+    .map((item) => {
+      if (typeof item === 'string') return `- ${item}`;
+      return `- [${item?.code ?? 'WARN'}] ${item?.message ?? JSON.stringify(item)}`;
+    })
+    .join('\n')}`;
 }
 
 function deviceLabel(device) {
@@ -166,6 +195,34 @@ function previewText(preview) {
     const skipped = Number(preview.summary?.totals?.skipped ?? 0);
     lines.push('', skipped > 0 ? `没有需要拉取的变更（${skipped} 项内容一致，已跳过）。` : '没有需要拉取的变更。');
   }
+  if (preview.pin) {
+    const pin = preview.pin;
+    const commit = pin.commitSha ? String(pin.commitSha).slice(0, 7) : '空仓库';
+    lines.push('', `预览固定：commit ${commit} · 基线 revision ${preview.baselineRevision ?? '—'}（执行时必须一致，远端或基线变化会要求重新预览）`);
+  }
+  if (Array.isArray(preview.conflicts) && preview.conflicts.length) {
+    lines.push('', `冲突（共 ${preview.conflicts.length} 项，默认保留本机；可用 resolutions 指定 remote 或按项选择）：`);
+    for (const item of preview.conflicts.slice(0, 30)) {
+      const reason = item.reason === 'remote-deleted' ? '远端已删除' : item.reason === 'both-changed' ? '双方都改' : '本机已改';
+      lines.push(`- ${item.section}:${item.key}（${reason}，默认 ${item.defaultResolution ?? 'local'}）`);
+    }
+    if (preview.conflicts.length > 30) lines.push(`- … 其余 ${preview.conflicts.length - 30} 项省略`);
+  }
+  if (Array.isArray(preview.deletions) && preview.deletions.length > 0) {
+    lines.push('', `远端删除（共 ${preview.deletionsTotal ?? preview.deletions.length} 项；本机文件保留，如需删除请手动操作）：`);
+    for (const item of preview.deletions.slice(0, 20)) {
+      lines.push(`- ${item.section}:${item.key ?? item.path}（${item.applied === false ? '保留本机' : '将删除本机'}）`);
+    }
+  }
+  if (preview.manual && (preview.manual.missing || preview.manual.preserved)) {
+    const missing = Array.isArray(preview.manual.missing) ? preview.manual.missing.length : Number(preview.manual.missing ?? 0) || 0;
+    const preserved = Array.isArray(preview.manual.preserved) ? preview.manual.preserved.length : Number(preview.manual.preserved ?? 0) || 0;
+    if (missing || preserved) lines.push('', `手工补录/保留：缺失 ${missing} 项，已保留 ${preserved} 项（敏感字段请执行后在目标配置中手工补录）`);
+  }
+  if (Array.isArray(preview.skippedBySource) && preview.skippedBySource.length) {
+    lines.push('', `来源跳过（共 ${preview.skippedTotal ?? preview.skippedBySource.length} 项，远端存在但本机来源不允许/被规则排除）：`);
+    for (const item of preview.skippedBySource.slice(0, 20)) lines.push(`- ${item.path}（${item.reason}）`);
+  }
   lines.push(warningsText(preview.warnings));
   lines.push('', `previewToken：${preview.token}`, `有效期至：${preview.expiresAt}`);
   lines.push(
@@ -190,6 +247,12 @@ function executeText(result) {
     lines.push(`- ${name}：${summaryLine(result.summary?.sections?.[name])}`);
   }
   if (result.summary?.failed?.length) lines.push(`失败分区：${result.summary.failed.join(', ')}`);
+  if (result.backupId) lines.push(`本次备份：${result.backupId}（可用 one_pack_restore 从该备份恢复）`);
+  if (result.baselineRevision !== undefined && result.baselineRevision !== null) lines.push(`基线 revision：${result.baselineRevision}`);
+  if (result.rolledBack) lines.push(`已回滚：${result.rolledBack === true ? '是' : result.rolledBack.join(', ')}`);
+  if (result.manual && (result.manual.missing?.length || result.manual.preserved?.length)) {
+    lines.push(`手工补录/保留：缺失 ${result.manual.missing?.length ?? 0} 项，已保留 ${result.manual.preserved?.length ?? 0} 项`);
+  }
   if (result.summary?.migrated) lines.push(`旧布局迁移：${result.summary.migrated} 的历史备份已收进 devices/ 命名空间`);
   if (result.direction === 'push' && typeof result.summary?.files === 'number') {
     lines.push(`文件：${result.summary.files} 个，删除 ${result.summary.deletes ?? 0} 个`);
@@ -213,6 +276,32 @@ function historyText(deviceId, versions) {
   return lines.join('\n');
 }
 
+function restoreText(result) {
+  if (result.dryRun) {
+    const lines = [
+      `One Pack 恢复预览（备份 ${result.backupId}）`,
+      `将改动 ${Array.isArray(result.changes) ? result.changes.length : 0} 项，冲突 ${Array.isArray(result.conflicts) ? result.conflicts.length : 0} 项`,
+    ];
+    for (const item of (result.changes ?? []).slice(0, 30)) {
+      lines.push(`- [${item.section}] ${item.path}：${item.action === 'restore' ? '恢复' : item.action === 'remove' ? '删除本机新增文件' : item.action === 'remove-alt' ? '删除冲突副本' : item.action}${item.reason ? `（${item.reason}）` : ''}`);
+    }
+    if (result.needsConfirm) {
+      lines.push('', '本机有与备份不同的内容，确认覆盖/删除请调用：one_pack_restore { backupId: "' + result.backupId + '", dryRun: false, force: true }');
+    } else {
+      lines.push('', '确认执行请调用：one_pack_restore { backupId: "' + result.backupId + '", dryRun: false }');
+    }
+    return lines.join('\n');
+  }
+  const lines = [
+    `One Pack 已从备份恢复（${result.backupId}）`,
+    `恢复分区：${Array.isArray(result.restored) && result.restored.length ? result.restored.join(', ') : '（无）'}`,
+    `基线 revision：${result.baselineRevision ?? '—'}`,
+  ];
+  if (Array.isArray(result.errors) && result.errors.length) lines.push('', `错误：\n${result.errors.map((item) => `- ${item}`).join('\n')}`);
+  lines.push(warningsText(result.warnings));
+  return lines.join('\n');
+}
+
 function statusText(report) {
   const lines = [
     'One Pack 状态',
@@ -221,11 +310,9 @@ function statusText(report) {
     `仓库格式：${report.repoInfo.valid ? '有效' : `无效（${report.repoInfo.reason}）`}`,
     `Token：${report.hasToken ? '已配置' : '未配置'}`,
     `分区：${report.sections.map((item) => `${item.name}=${item.enabled ? '开' : '关'}`).join(' ')}`,
-    `敏感值放行：skills=${report.allowSecrets?.skills ? '放行' : '拦截'} files=${report.allowSecrets?.files ? '放行' : '拦截'}`,
   ];
   if (report.schedule?.enabled) {
-    const direction = report.schedule.direction === 'pull' ? '拉取' : '推送';
-    lines.push(`定时同步：每天 ${report.schedule.time} 自动${direction}`);
+    lines.push(`定时同步：每天 ${report.schedule.time} 自动推送`);
     if (report.schedule.lastRunAt) {
       lines.push(
         `定时结果：${report.schedule.lastOk === false ? '失败' : '正常'} · ${report.schedule.lastRunAt}` +
@@ -243,10 +330,18 @@ function statusText(report) {
   } else {
     lines.push('最近同步：从未同步');
   }
+  if (report.baselineRevision !== undefined && report.baselineRevision !== null) {
+    lines.push(`基线 revision：${report.baselineRevision}`);
+  }
+  if (Array.isArray(report.backups) && report.backups.length) {
+    lines.push('最近备份：');
+    for (const item of report.backups.slice(0, 5)) {
+      lines.push(`- ${item.id} · ${item.reason} · ${item.createdAt ?? item.at ?? ''} · ${item.status ?? '?'}`);
+    }
+  }
   if (report.pending?.length) {
     lines.push(`待执行预览：${report.pending.map((item) => `${item.direction}（至 ${item.expiresAt}）`).join('；')}`);
   }
-  if (report.files?.paths?.length) lines.push(`文件同步目录：${report.files.paths.join(', ')}`);
   return lines.join('\n');
 }
 
@@ -267,24 +362,8 @@ function validateSectionsPatch(input) {
   return patch;
 }
 
-function validateFilesPatch(input) {
-  if (!input || typeof input !== 'object' || Array.isArray(input)) {
-    throw new OnePackError('INVALID_FILES', 'files 必须是对象');
-  }
-  const patch = {};
-  if ('paths' in input) {
-    if (!Array.isArray(input.paths) || input.paths.some((item) => typeof item !== 'string')) {
-      throw new OnePackError('INVALID_FILES', 'files.paths 必须是字符串数组');
-    }
-    patch.paths = input.paths.map((item) => item.trim()).filter(Boolean);
-  }
-  if ('patterns' in input) {
-    if (!Array.isArray(input.patterns) || input.patterns.some((item) => typeof item !== 'string')) {
-      throw new OnePackError('INVALID_FILES', 'files.patterns 必须是字符串数组');
-    }
-    patch.patterns = input.patterns.map((item) => item.trim()).filter(Boolean);
-  }
-  return patch;
+function rejectFilesInput() {
+  throw new OnePackError('INVALID_FILES', '工作区文件同步已移除，不再支持 files/目录登记配置');
 }
 
 function validateRepo(repo) {
@@ -338,7 +417,7 @@ function makeTools(engine, store, ctx) {
     {
       name: 'one_pack_sync',
       description:
-        '把 DSH 环境（已装插件、设置、技能、会话、工作区文件）推送/拉取到 GitHub。支持多设备共用一个仓库：远端按 devices/<设备id>/ 命名空间互不覆盖，拉取可用 sourceDevice 选来源、用 ref 从远端历史版本（commit sha）恢复。两段式：先 phase=preview 拿摘要与 previewToken，再 phase=execute 带同一个 token 真正执行；执行前会自动备份。',
+        '把 DSH 环境（已装插件、设置、技能、会话）推送/拉取到 GitHub。支持多设备共用一个仓库：远端按 devices/<设备id>/ 命名空间互不覆盖，拉取可用 sourceDevice 选来源、用 ref 从远端历史版本（commit sha）恢复。两段式：先 phase=preview 拿摘要与 previewToken，再 phase=execute 带同一个 token 真正执行；执行前会自动备份。',
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -363,6 +442,14 @@ function makeTools(engine, store, ctx) {
               '只读：从该 commit 恢复（仅 pull 生效；先用 one_pack_history 或面板拿 sha）。preview 记住它，execute 不传则沿用；push 忽略',
           },
           previewToken: { type: 'string', description: 'execute 阶段必须带上 preview 返回的 token' },
+          resolutions: {
+            anyOf: [
+              { type: 'string', enum: ['all-local', 'all-remote'] },
+              { type: 'object', additionalProperties: { type: 'string' } },
+            ],
+            description:
+          '仅 pull execute：冲突处理方向。all-local/all-remote，或 {"$default":"all-local"|"all-remote", "<section>:<key>":"local"|"remote"}；默认保留本机；远端已删除的项不能选 remote',
+          },
         },
       },
       output: toolOutput({ token: { type: 'string' } }),
@@ -386,8 +473,35 @@ function makeTools(engine, store, ctx) {
           token: args.previewToken,
           force: Boolean(args.force),
           ref: args.ref,
+          resolutions: args.resolutions ?? null,
         });
         return { text: executeText(result) };
+      },
+    },
+    {
+      name: 'one_pack_restore',
+      description:
+        '从 One Pack 本地备份恢复本机状态（插件开关、设置、技能、会话）。先 dryRun:true 预览将恢复/删除的目标与冲突；force=false 时若会覆盖本机已有改动返回 RESTORE_CONFLICT，确认后传 force=true。备份列表可用 one_pack_status 或面板查看。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['backupId'],
+        properties: {
+          backupId: { type: 'string', description: '备份 id（来自 one_pack_status/面板/备份列表）' },
+          dryRun: { type: 'boolean', description: 'true = 只预览，不改本机；默认 false' },
+          force: { type: 'boolean', description: 'true = 允许覆盖/删除本机已有改动；默认 false' },
+        },
+      },
+      output: toolOutput(),
+      isConcurrencySafe: () => false,
+      timeoutMs: 120000,
+      async execute(args) {
+        const result = await engine.restoreBackup({
+          backupId: args.backupId,
+          dryRun: args.dryRun === true,
+          force: args.force === true,
+        });
+        return { text: restoreText(result) };
       },
     },
     {
@@ -434,26 +548,17 @@ function makeTools(engine, store, ctx) {
             properties: Object.fromEntries(SECTIONS.map((name) => [name, { type: 'boolean' }])),
             description: '只覆盖给出的分区开关',
           },
-          allowSecrets: {
-            type: 'object',
-            additionalProperties: false,
-            properties: {
-              skills: { type: 'boolean', description: 'true = 技能文件里命中疑似密钥值也照常上传（默认拦截并告警）' },
-              files: { type: 'boolean', description: 'true = 工作区文件里命中疑似密钥值也照常上传（默认拦截并告警）' },
-            },
-            description: '敏感值放行开关；默认两个分区都拦截',
-          },
         },
       },
       output: toolOutput(),
       isConcurrencySafe: () => false,
       timeoutMs: 20000,
       async execute(args) {
+        if ('files' in args) rejectFilesInput();
         const patch = {};
         if ('repo' in args) patch.repo = validateRepo(args.repo);
         if ('branch' in args) patch.branch = validateBranch(args.branch);
         if ('sections' in args) patch.sections = validateSectionsPatch(args.sections);
-        if ('allowSecrets' in args) patch.allowSecrets = normalizeAllowSecrets(args.allowSecrets);
         if ('token' in args) {
           const token = sanitizeToken(args.token);
           if (!token) throw new OnePackError('INVALID_TOKEN', 'token 不合法（不能为空/含空白/超过 500 字符）');
@@ -463,7 +568,6 @@ function makeTools(engine, store, ctx) {
           ...current,
           ...patch,
           sections: { ...current.sections, ...(patch.sections ?? {}) },
-          allowSecrets: { ...current.allowSecrets, ...(patch.allowSecrets ?? {}) },
         }));
         let autoCreated = null;
         if (args.createRepo === true) {
@@ -474,7 +578,6 @@ function makeTools(engine, store, ctx) {
           'One Pack 配置已更新',
           `仓库：${current.repo || '（未配置）'} @ ${current.branch}`,
           `分区：${sectionsLine(current)}`,
-          `敏感值放行：skills=${current.allowSecrets?.skills ? '放行' : '拦截'} files=${current.allowSecrets?.files ? '放行' : '拦截'}`,
         ];
         if ('token' in args) lines.push('Token：已写入 credentials（不回显）');
         if (autoCreated) {
@@ -572,20 +675,32 @@ export function apply(ctx) {
               sendJson(res, 200, { ok: true, result: { versions } });
               return;
             }
+            if (method === 'GET' && sub === 'backups') {
+              const limit = Number(url.searchParams.get('limit') ?? 20);
+              sendJson(res, 200, { ok: true, result: { backups: engine.listBackups({ limit: Number.isFinite(limit) ? limit : 20 }) } });
+              return;
+            }
+            if (method === 'POST' && sub === 'backups/restore') {
+              const body = await readBody(req);
+              const result = await engine.restoreBackup({
+                backupId: body.backupId ?? body.id,
+                dryRun: body.dryRun === true,
+                force: body.force === true,
+              });
+              sendJson(res, 200, { ok: true, result });
+              return;
+            }
             if (method === 'POST' && sub === 'state') {
               const body = await readBody(req);
+              if ('files' in body) rejectFilesInput();
               const patch = {};
               if ('repo' in body) patch.repo = validateRepo(body.repo);
               if ('branch' in body) patch.branch = validateBranch(body.branch);
               if ('sections' in body) patch.sections = validateSectionsPatch(body.sections);
-              if ('files' in body) patch.files = validateFilesPatch(body.files);
-              if ('allowSecrets' in body) patch.allowSecrets = normalizeAllowSecrets(body.allowSecrets);
               const next = store.update((current) => ({
                 ...current,
                 ...patch,
                 sections: { ...current.sections, ...(patch.sections ?? {}) },
-                files: { ...current.files, ...(patch.files ?? {}) },
-                allowSecrets: { ...current.allowSecrets, ...(patch.allowSecrets ?? {}) },
               }));
               sendJson(res, 200, {
                 ok: true,
@@ -593,8 +708,6 @@ export function apply(ctx) {
                   repo: next.repo,
                   branch: next.branch,
                   sections: next.sections,
-                  files: next.files,
-                  allowSecrets: next.allowSecrets,
                   device: next.device,
                 },
               });
@@ -634,11 +747,16 @@ export function apply(ctx) {
               const patch = {};
               if ('enabled' in body) patch.enabled = body.enabled;
               if ('time' in body) patch.time = body.time;
-              if ('direction' in body) patch.direction = body.direction;
+              if ('direction' in body) {
+                if (body.direction === 'pull') {
+                  throw new OnePackError('INVALID_SCHEDULE', '定时任务只支持自动推送，拉取请手动执行');
+                }
+                patch.direction = body.direction;
+              }
               // 面板「×」消除定时失败提醒：只清 lastError，不动 lastRunAt（动了会当天重推）
               if (body.clearError === true) patch.clearError = true;
               const schedule = await engine.updateSchedule(patch);
-              sendJson(res, 200, { ok: true, result: { schedule } });
+              sendJson(res, 200, { ok: true, result: { schedule: { ...schedule, direction: 'push' } } });
               return;
             }
             if (method === 'POST' && sub === 'sync') {
@@ -661,6 +779,7 @@ export function apply(ctx) {
                   token: body.previewToken ?? body.token,
                   force: Boolean(body.force),
                   ref: body.ref,
+                  resolutions: body.resolutions ?? null,
                 });
                 sendJson(res, 200, { ok: true, result });
                 return;
@@ -677,6 +796,7 @@ export function apply(ctx) {
                 token: body.previewToken ?? body.token,
                 force: Boolean(body.force),
                 ref: body.ref,
+                resolutions: body.resolutions ?? null,
               });
               sendJson(res, 202, { ok: true, result: { job } });
               return;
@@ -732,7 +852,13 @@ export function apply(ctx) {
     let stopped = false
     const tick = () => {
       if (stopped) return
-      void engine.tickSchedule().catch(() => {})
+      void (async () => {
+        try {
+          await engine.tickSchedule()
+        } catch {
+          // 定时同步失败已记入 schedule
+        }
+      })()
     }
     const interval = setInterval(tick, 30 * 1000)
     const warmup = setTimeout(tick, 8 * 1000)

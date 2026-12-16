@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.7.0
+
+- **预览 pin 与过期校验**：拉取预览固定远端 commit 与本机基线 revision（push 固定 base commit）；执行前远端推进或基线变化返回 `PREVIEW_STALE`（push 为 `REMOTE_CHANGED`），不再自动重放计划；显式 `ref` 仍可覆盖预览 ref。
+- **三方基线冲突处理**：新增 `lib/baseline.mjs`（本机/远端/上次同步基线），双方都改或无基线时默认保留本机并在预览列出冲突；execute 支持 `resolutions`（`all-local`/`all-remote` 或 `{$default, "<section>:<key>"}`）。settings 敏感字段逐字段脱敏、保留本机值，缺失字段提示手工补录。
+- **删除语义**：远端删除永远不会删除本机文件，只保留本机并提示（`REMOTE_DELETED`），需要删除时由用户手动操作；本机也改过时不再进入冲突，冲突选择中也不提供「使用远端」来删除本机。
+- **移除镜像删除设置**：删除高级设置里的「镜像删除」开关及 `state.mirrorDelete`；旧 state 中残留的 `mirrorDelete` 字段会被忽略。
+- **备份与一键恢复**：新增 `lib/backups.mjs`、`lib/rollback.mjs`；每次拉取前创建并校验 `BackupSession`，支持 `GET /backups`、`POST /backups/restore`、`one_pack_restore` 及面板「最近备份」；应用阶段出错自动回滚（`PULL_FAILED_ROLLED_BACK`/`PULL_ROLLBACK_FAILED`），备份创建/校验失败为 `BACKUP_FAILED`/`BACKUP_VERIFY_FAILED` 且不写本机。
+- **推送后备份**：推送成功后创建一条 `reason='push'` 的备份（label 形如 `push <设备> <commit 前 8 位>`），记录 state/baseline/settings/plugins 快照；快照只保留恢复所需的普通字段（entry/override、bundle/plugin），避免真实 DSH 配置行/插件对象上的服务代理在 `JSON.stringify` 时触发 `cannot get property "toJSON" without inject` 导致备份误判失败。无变更或推送失败不产生备份，备份创建失败只告警、不判推送失败（结果 `backupId` 为 `null` 且 warnings 含 `BACKUP_FAILED`）；推送成功时结果带 `backupId`，面板「最近备份」在推送后刷新，备份标签为「拉取前备份 / 推送备份（Push backup）」。
+- **记录区左右并排**：最近备份与最近历史从上下排列改为同一记录区 `op-records` 内左右并排（备份左、历史右），≤960px 窄屏时上下堆叠；备份 hint 去掉「不含工作区文件副本」，改为「拉取覆盖前与推送成功后会自动备份，可从任意备份恢复」。
+- **备份-历史关联**：推送且已生成备份的历史行显示「已生成备份」chip（英文 `backup created`），推送备份行显示「来自推送 {短 sha}」chip（`from push {sha}`）、拉取备份行显示「来自拉取」chip（`from pull`）；成对行默认不铺底色，悬停任一侧（`data-hover-linked`）或点击任一 chip（`data-linked`）时，只有对应的一对同时高亮，再次点击取消；旧 push 历史没有 `backupId` 时按 commit 短 sha 兜底匹配，拉取备份与拉取历史通过 `backupId` 对应。
+- **记录区精简**：历史行把方向与结果合并为单个状态 chip（推送成功 / 拉取成功 / 推送失败 / 拉取失败），设备/来源从 chip 移到副标题，减少标题折行；正常备份不再显示「正常」chip（行首绿点表示状态，异常/旧版才显示状态 chip）。
+- **记录区底部对齐**：两列卡片 `align-items:stretch` 等高、底部对齐；`status()` 的 `backups` 上限从 8 提到 10（与最近历史 `limit=10` 一致），面板读取备份也统一为 `backups?limit=10`；备份行与历史行高度统一（副标题间距对齐），两边各 10 条时底部齐平。
+- **推送专属 warning 不进入最近历史**：「已跳过不在同步范围内的插件」与「已跳过 N 个已归档会话」两类 warning 只在推送预览/推送结果中提示，不再写入 `history.jsonl` 或显示在最近历史；读取旧 `history.jsonl` 时同样过滤，其他 warning 照常记录并可展开。
+- **移除工作区文件同步**：删除 `files` 分区与 `lib/sections/files.mjs`；移除面板「高级设置 → 同步工作区文件」、工作区文件目录登记、`state.files`（`paths`/`patterns`）、`one_pack_setup` / `POST /state` 的 `files` 参数以及远端 `files/`、`files/_index.json` 处理；旧 `state.files` 读取时忽略并清理，传 `files` 参数返回 `INVALID_FILES`；旧远端 `files/` 数据不删除但不再读取或参与同步，旧备份里的 `files` 条目恢复时跳过并提示，其余分区照常恢复。
+- **移除代理指令与 Agent 预设同步分区**：删除 `agentInstructions`（`$DSH_HOME/AGENTS.md`）与 `agentPresets`（`$DSH_HOME/.agent-presets/**`）两个同步分区，以及 `lib/sections/agent-instructions.mjs`、`lib/sections/agent-presets.mjs`、`lib/sections/filetree.mjs` 和 `test/new-sections.test.mjs`；orchestrator 中的分区注册、索引路径、apply/restore 顺序、文件根与回滚 handler 一并移除；基线内容分区由 5 个降为 3 个（settings/plugins/skills）；远端不再生成 `agent-instructions/`、`agent-presets/`；旧 `sections.agentInstructions`/`sections.agentPresets` 读取时忽略并清理，旧远端这两个目录的数据不删除但不再读取或参与同步，旧备份里的对应条目恢复时跳过并提示，其余分区照常恢复。最终同步分区固定为 4 项：插件、设置、技能、会话（默认开启插件与设置）。
+- **移除远端状态与自动拉取**：删除 `state.autoPull`/`state.remoteStatus`、`POST /remote/check`、面板「远端状态 / 重新检查 / 自动拉取」相关 UI 以及自动拉取失败退避；拉取只能由面板预览确认或 `one_pack_sync` 手动发起。定时任务保留每天自动推送：`schedule.direction` 恒为 `push`，旧 state 的 `'pull'` 读取时归一为 `'push'`，`POST /schedule` 传 `direction:'pull'` 返回 `INVALID_SCHEDULE`；保留 `state.remote`（上次同步远端 commit）与上次同步信息。
+- **移除敏感值放行设置**：删除高级设置里的「放行疑似密钥值」开关及 `state.allowSecrets`；技能中的疑似密钥值现在默认上传并仅提示，不再拦截或跳过；`.env`/`.key` 等密钥文件仍在硬排除清单内，settings 敏感字段仍脱敏。
+- **状态/错误码/工具扩展**：state schema 2（新增 `schedule`；移除 `autoPull`/`remoteStatus`/`files` 与 `sections.agentInstructions`/`sections.agentPresets`，旧字段读取时忽略并清理）；新增 `one_pack_restore`，`one_pack_sync` 增加 `resolutions`，后台任务错误带 `backupId`/`detail`；`one_pack_setup` 移除 `allowSecrets`、不再接受 `files`（传入返回 `INVALID_FILES`），已移除的 agent 分区开关传入会被忽略；`POST /state` 不再接受 `autoPull` 与 `files`（传 `files` 返回 `INVALID_FILES`），`POST /remote/check` 已移除。
+- **测试**：新增 `preview-pin`、`settings-redaction`、`deletion`、`backup`、`baseline`、`pack` 等测试，删除已移除分区对应的 `new-sections`；扩展 `integration`（应用失败回滚、备份根不可写、推送后备份与无变更不备份、推送备份失败降级、真实 DSH 服务代理行/插件的普通字段快照与恢复、旧备份里的已移除分区条目跳过并提示、备份视图携带 `direction`/`commitSha` 与 push 历史 `backupId` 关联）、`client-p0-p1`（记录区并排布局与等高、备份 10 条/历史 10 条上限、备份-历史关联 chip 与悬停/点击双向高亮、成对行默认不铺底色、历史状态 chip 合并与正常备份不再占状态 chip、最近历史过滤两类推送专属 warning、推送备份标签与文案、无远端状态/自动拉取 UI、无工作区目录登记、无代理分区 UI）、`host`（移除 `POST /remote/check`、`/state` 忽略 `autoPull`、传 `files` 返回 `INVALID_FILES`、`POST /schedule` 拒绝 `direction:'pull'`、`/sections` 仅 4 项）、`auto-sync`（不再暴露自动拉取入口，旧 state 字段、已移除分区与 `direction:'pull'` 归一/清理；推送专属 warning 只在推送时提示、不写入最近历史，旧 history 读取也过滤；`status.backups` 保留最近 10 条）、`schedule`（定时只推送）、`structure` 等；`npm test` 共 181/181 通过，`npm pack --dry-run` 校验新模块随 `lib/` 发布且不含已移除分区模块。
+- **文档**：README/DESIGN/CHANGELOG/locale 中英同步，补充冲突选择、删除语义、备份恢复（含推送后备份）、记录区并排布局与备份-历史关联、工作区文件与代理分区移除及兼容策略、手动拉取与未同步范围；明确远端删除永不删本机、疑似密钥值默认仅提示；明确不同步 MCP、systemPrompt/planMode、link 插件、plugin data、`cordis.patch.yml`。
+
 ## 0.6.1
 
 - **拉取不再有「强制覆盖」选项**：`force` 只服务于 push 对远端的保护（远端比上次同步新、大删除护栏）。拉取本来就不做强制覆盖，预览却会因为随便一条告警就显示「强制执行（忽略远端领先警告）」勾选项——勾了也不生效。现在 pull 的预览/执行一律忽略 `force`，面板只在 push 时显示该勾选项、也不再向服务端发送 `force`；`one_pack_sync` 的参数说明注明「仅 push 生效，pull 忽略」。

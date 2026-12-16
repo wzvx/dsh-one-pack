@@ -21,8 +21,7 @@ function makeState(over = {}) {
     device: { id: 'dev-h', name: 'H', platform: 'win32' },
     repo: 'octo/history-test',
     branch: 'main',
-    files: { paths: [], patterns: [] },
-    sections: { plugins: false, settings: true, skills: false, sessions: false, files: false },
+    sections: { plugins: false, settings: true, skills: false, sessions: false },
     schedule: { enabled: false, time: '18:00', direction: 'push' },
     lastSync: null,
     remote: { commitSha: 'head-commit', at: '2026-01-03T00:00:00.000Z' },
@@ -328,9 +327,13 @@ test('工具接线：one_pack_history 已注册且只读；one_pack_sync 参数�
   const { ctx, tools } = makeCtx(svcWithToken.credentials)
   apply(ctx)
   const names = tools.map((tool) => tool.name).sort()
-  assert.deepEqual(names, ['one_pack_history', 'one_pack_setup', 'one_pack_status', 'one_pack_sync'])
+  assert.deepEqual(names, ['one_pack_history', 'one_pack_restore', 'one_pack_setup', 'one_pack_status', 'one_pack_sync'])
   const sync = tools.find((tool) => tool.name === 'one_pack_sync')
   assert.equal(sync.parameters.properties.ref.type, 'string', 'sync 有 ref 参数')
+  assert.ok(sync.parameters.properties.resolutions, 'sync 有 resolutions 参数')
+  const restore = tools.find((tool) => tool.name === 'one_pack_restore')
+  assert.deepEqual(Object.keys(restore.parameters.properties).sort(), ['backupId', 'dryRun', 'force'])
+  assert.equal(restore.isConcurrencySafe(), false)
   const history = tools.find((tool) => tool.name === 'one_pack_history')
   assert.deepEqual(Object.keys(history.parameters.properties).sort(), ['device', 'limit'])
   assert.equal(history.isConcurrencySafe(), true)

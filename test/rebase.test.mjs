@@ -7,7 +7,6 @@ import { join } from 'node:path'
 import { zstdCompressSync } from 'node:zlib'
 
 import { planPull, INDEX_PATH } from '../lib/sessions.mjs'
-import { rebaseCwd } from '../lib/sections/files.mjs'
 import { projectKey } from '../lib/vendor/projectkey.mjs'
 import { resetProjectDirCache } from '../lib/vendor/sessiondir.mjs'
 
@@ -43,19 +42,6 @@ function tempDir(t, prefix) {
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   return dir
 }
-
-test('rebaseCwd：前缀命中才换，返回结果保留原始子路径', () => {
-  const local = 'C:\\Users\\newuser'
-  assert.equal(
-    rebaseCwd('C:\\Users\\olduser\\work\\api', 'C:\\Users\\olduser', local),
-    join('C:\\Users\\newuser', '\\work\\api'),
-  )
-  assert.equal(rebaseCwd('/home/olduser/work', '/home/olduser', '/home/new'), join('/home/new', 'work'))
-  assert.equal(rebaseCwd('/home/other/work', '/home/olduser', '/home/new'), null, '前缀不匹配不映射')
-  assert.equal(rebaseCwd('work/api', '/home/olduser', '/home/new'), null, '相对路径不映射')
-  assert.equal(rebaseCwd('/home/x/work', '/home/x', '/home/x'), null, '同机不映射')
-  assert.equal(rebaseCwd('', OLD_HOME, '/home/new'), null)
-})
 
 test('sessions planPull：导出机目录不存在时按本机 home 重定基找回工作区', async (t) => {
   const home = tempDir(t, 'one-pack-reb-home-')

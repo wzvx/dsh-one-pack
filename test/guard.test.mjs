@@ -232,8 +232,7 @@ function baseState(overrides = {}) {
     device: { ...DEVICE },
     repo: 'octo/guard',
     branch: 'main',
-    files: { paths: [], patterns: [] },
-    sections: { plugins: true, settings: false, skills: false, sessions: false, files: false },
+    sections: { plugins: true, settings: false, skills: false, sessions: false },
     schedule: { enabled: false, time: '18:00', direction: 'push' },
     lastSync: null,
     remote: null,
@@ -423,4 +422,3 @@ test('push：没有同步记录时收养远端基线；有记录且远端更新�
     '确实有本机基线却落后远端时，仍要 force',
   );
 });
-

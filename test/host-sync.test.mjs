@@ -18,8 +18,8 @@ import { projectKey, samePath } from '../lib/vendor/projectkey.mjs';
 import pluginsSection from '../lib/sections/plugins.mjs';
 import settingsSection from '../lib/sections/settings.mjs';
 import skillsSection from '../lib/sections/skills.mjs';
-import filesSection from '../lib/sections/files.mjs';
 import { SyncEngine, SECTION_MODULES } from '../lib/orchestrator.mjs';
+import { BackupSession } from '../lib/backups.mjs';
 
 // ---------- 工具 ----------
 
@@ -401,7 +401,7 @@ test('settings section：只导出显式 override 且敏感字段脱敏，pull �
   const plan = await settingsSection.planPull(ctx, remote);
   assert.equal(plan.actions.length, 1);
   assert.equal(plan.actions[0].title, 'entry-a');
-  assert.ok(plan.warnings.some((message) => message.includes('ghost')));
+  assert.ok(plan.warnings.some((message) => String(message?.message ?? message).includes('ghost')));
 
   const applied = await settingsSection.applyPull(ctx, remote, plan);
   assert.equal(applied.applied.entries, 1);
@@ -465,76 +465,6 @@ test('skills section：远端索引缺失时返回 warning 而不是报错', asy
   assert.equal(plan.warnings.length, 1);
 });
 
-// ---------- files ----------
-
-test('files section：导出登记目录，pull 新增与冲突另存', async (t) => {
-  const home = withDshHome(t);
-  const source = tempDir(t, 'one-pack-workspace-');
-  writeFileSync(join(source, 'doc.txt'), 'hello');
-  writeFileSync(join(source, 'conflict.txt'), 'local version');
-  mkdirSync(join(source, 'sub'), { recursive: true });
-  writeFileSync(join(source, 'sub', 'b.txt'), 'bee');
-  writeFileSync(join(source, '.env'), 'SECRET=1');
-
-  const key = projectKey(source);
-  const ctx = {
-    state: { device, files: { paths: [source], patterns: [] } },
-    svc: {},
-    warn() {},
-    backupDir: null,
-  };
-
-  const exported = await filesSection.export(ctx);
-  assert.equal(filesSection.name, 'files');
-  assert.equal(filesSection.defaultEnabled, false);
-  const paths = exported.files.map((file) => file.path).sort();
-  assert.deepEqual(paths, [`files/${key}/conflict.txt`, `files/${key}/doc.txt`, `files/${key}/sub/b.txt`, 'files/_index.json'].sort());
-  const index = JSON.parse(exported.files.find((file) => file.path === 'files/_index.json').content);
-  assert.equal(index.projects[key].originalCwd, source);
-  assert.equal(index.files[`${key}/doc.txt`].sha256, sha256(Buffer.from('hello')));
-
-  const remote = makeRemote({
-    json: {
-      'files/_index.json': {
-        schema: 1,
-        projects: { [key]: { originalCwd: source, title: 'workspace' } },
-        files: {
-          [`${key}/doc.txt`]: { sha256: sha256(Buffer.from('hello')), size: 5 },
-          [`${key}/new.txt`]: { sha256: sha256(Buffer.from('fresh')), size: 5 },
-          [`${key}/conflict.txt`]: { sha256: sha256(Buffer.from('remote version')), size: 14 },
-        },
-      },
-    },
-    files: {
-      [`files/${key}/new.txt`]: 'fresh',
-      [`files/${key}/conflict.txt`]: 'remote version',
-    },
-  });
-
-  const plan = await filesSection.planPull(ctx, remote);
-  const kinds = plan.actions.map((action) => `${action.kind}:${action.title}`).sort();
-  assert.deepEqual(kinds, [`add:${key}/new.txt`, `conflict:${key}/conflict.txt`]);
-
-  const backupDir = join(home, 'one-pack', 'backups', '20260101000000');
-  const applied = await filesSection.applyPull({ ...ctx, backupDir }, remote, plan);
-  assert.equal(applied.applied.written, 1);
-  assert.equal(applied.applied.conflicts, 1);
-  assert.equal(readFileSync(join(source, 'new.txt'), 'utf8'), 'fresh');
-  assert.equal(readFileSync(join(source, 'conflict.txt'), 'utf8'), 'local version');
-  assert.equal(readFileSync(join(backupDir, 'files', key, 'conflict.txt'), 'utf8'), 'local version');
-
-  const stampSuffix = plan.context.stamp;
-  assert.ok(existsSync(join(source, `conflict.remote-${stampSuffix}.txt`)));
-  assert.equal(readFileSync(join(source, `conflict.remote-${stampSuffix}.txt`), 'utf8'), 'remote version');
-});
-
-test('files section：未登记目录时导出为空并给出 warning', async (t) => {
-  withDshHome(t);
-  const exported = await filesSection.export({ state: { device, files: { paths: [] } }, svc: {} });
-  assert.deepEqual(exported.files, []);
-  assert.equal(exported.warnings.length, 1);
-});
-
 // ---------- 编排层：拉取预览明细的 skip 过滤 ----------
 
 test('SyncEngine.preview(pull)：明细剔除 skip 行并统计 totals.skipped', async () => {
@@ -543,8 +473,7 @@ test('SyncEngine.preview(pull)：明细剔除 skip 行并统计 totals.skipped',
     device: { id: 'dev-unit', name: 'UNIT', platform: 'win32' },
     repo: 'octo/unit',
     branch: 'main',
-    files: { paths: [] },
-    sections: { plugins: false, settings: false, skills: false, sessions: true, files: false },
+    sections: { plugins: false, settings: false, skills: false, sessions: true },
     schedule: { enabled: false, time: '09:00' },
     lastSync: null,
     remote: null,
@@ -706,4 +635,48 @@ test('CloudRepo.listCommits 透传底层 client；client 不支持时返回 []',
   assert.deepEqual(seen, { path: 'p', limit: 3 });
   const bare = new CloudRepo({ repo: 'o/r', client: {} });
   assert.deepEqual(await bare.listCommits({ path: 'p' }), []);
+});
+
+test('restoreBackup：旧备份里的 files/agent 分区条目跳过，不写历史目录；其它分区仍可恢复', async (t) => {
+  const home = withDshHome(t);
+  const source = tempDir(t, 'one-pack-legacy-files-');
+  writeFileSync(join(source, 'doc.txt'), 'local-current');
+  const state = {
+    schema: 2,
+    device: { id: 'dev-restore', name: 'Restore', platform: 'win32' },
+    repo: 'octo/unit',
+    branch: 'main',
+    sections: { plugins: false, settings: false, skills: false, sessions: false },
+    schedule: { enabled: false, time: '18:00' },
+    lastSync: null,
+    remote: null,
+  };
+  const session = await BackupSession.create({ state, reason: 'legacy', label: 'legacy backup with files' });
+  session.recordFile({ section: 'files', path: 'doc.txt', content: 'backup-old' });
+  session.recordFile({ section: 'agentInstructions', path: 'AGENTS.md', content: '# old agents\n' });
+  session.recordFile({ section: 'agentPresets', path: 'legacy.txt', content: 'old preset\n' });
+  session.recordJson('files-targets.json', { stamp: '20260101000000', targets: [{ remotePath: 'doc.txt', abs: join(source, 'doc.txt') }] });
+  session.finalize({ status: 'ok' });
+  const engine = new SyncEngine({ store: { read: () => state, update: () => state }, svc: {} });
+
+  const dry = await engine.restoreBackup({ backupId: session.id, dryRun: true });
+  const skipped = dry.changes.find((item) => item.section === 'files');
+  assert.ok(skipped, 'dryRun 应列出旧 files 条目');
+  assert.equal(skipped.action, 'skip');
+  assert.match(skipped.reason, /工作区文件同步已移除/);
+  assert.deepEqual(dry.conflicts, [], '旧 files 条目不应要求覆盖确认');
+  for (const [section, pattern] of [['agentInstructions', /代理指令同步已移除/], ['agentPresets', /代理预设同步已移除/]]) {
+    const item = dry.changes.find((change) => change.section === section);
+    assert.ok(item, `dryRun 应列出旧 ${section} 条目`);
+    assert.equal(item.action, 'skip');
+    assert.match(item.reason, pattern);
+  }
+
+  const restored = await engine.restoreBackup({ backupId: session.id });
+  assert.deepEqual(restored.errors, []);
+  assert.equal(readFileSync(join(source, 'doc.txt'), 'utf8'), 'local-current', '历史 files 条目不得写回/改写本机文件');
+  assert.equal(existsSync(join(home, 'AGENTS.md')), false, '历史 agentInstructions 条目不得落地');
+  assert.equal(existsSync(join(home, '.agent-presets')), false, '历史 agentPresets 条目不得落地');
+  assert.ok(restored.warnings.some((item) => item.includes('files')), '执行恢复应提示旧 files 分区已跳过');
+  assert.ok(restored.warnings.some((item) => item.includes('agentInstructions')), '执行恢复应提示旧 agent 分区已跳过');
 });

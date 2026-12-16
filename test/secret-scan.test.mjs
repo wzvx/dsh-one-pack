@@ -1,4 +1,4 @@
-// P1-7 敏感值形状扫描：规则命中、误报豁免、分区接入与放行开关（完全离线）。
+// 敏感值形状扫描：规则命中、误报豁免、分区接入（默认放行，仅提示，不拦截；完全离线）。
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -6,14 +6,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import {
-  DEFAULT_ALLOW_SECRETS,
-  allowSecretsFor,
   inspectUploadSecrets,
   scanSecretValues,
   uniqueSecretRules,
 } from '../lib/util.mjs'
 import skillsSection from '../lib/sections/skills.mjs'
-import filesSection from '../lib/sections/files.mjs'
 import { skillsRoot } from '../lib/paths.mjs'
 
 function withDshHome(t) {
@@ -85,56 +82,24 @@ test('scanSecretValues：空串、超大文本、二进制不误扫', () => {
   assert.deepEqual(scanSecretValues('binary\u0000' + SAMPLES.openai_key), [], '含 NUL 不扫')
 })
 
-test('inspectUploadSecrets：非文本后缀不扫，allowSecrets 决定放行', () => {
+test('inspectUploadSecrets：非文本后缀不扫，命中仅提示且默认放行', () => {
   assert.equal(inspectUploadSecrets('skills/a.png', Buffer.from(SAMPLES.openai_key)).scannable, false)
-  const json = inspectUploadSecrets('skills/a.json', Buffer.from('{"k":"' + SAMPLES.openai_key + '"}'), {})
+  const json = inspectUploadSecrets('skills/a.json', Buffer.from('{"k":"' + SAMPLES.openai_key + '"}'))
   assert.deepEqual(json.rules, ['openai_key'])
-  assert.equal(json.allowed, false)
-  assert.equal(inspectUploadSecrets('skills/a.json', Buffer.from('{}'), {}).hits.length, 0)
-  assert.equal(allowSecretsFor(undefined, 'skills'), false)
-  assert.equal(allowSecretsFor({ allowSecrets: { skills: true } }, 'skills'), true)
-  assert.equal(allowSecretsFor({ allowSecrets: { skills: 'yes' } }, 'skills'), false, '非布尔真值不放行')
-  assert.deepEqual(DEFAULT_ALLOW_SECRETS, { skills: false, files: false })
+  assert.equal(json.allowed, true, '默认放行，不再按开关拦截')
+  assert.equal(inspectUploadSecrets('skills/a.json', Buffer.from('{}')).hits.length, 0)
 })
 
-test('skills 分区：含疑似密钥的文件默认跳过，放行后才上传', async (t) => {
+test('skills 分区：含疑似密钥的文件默认上传并提示，不跳过', async (t) => {
   const home = withDshHome(t)
   const root = skillsRoot()
   writeRel(root, 'leak/SKILL.md', '# skill\nkey: ' + SAMPLES.openai_key + '\n')
   writeRel(root, 'clean/SKILL.md', '# skill\nno secrets here\n')
 
-  const blocked = await skillsSection.export({ state: { device: { id: 'd', name: 'n' } }, svc: {} })
-  const paths = blocked.files.map((file) => file.path)
+  const result = await skillsSection.export({ state: { device: { id: 'd', name: 'n' } }, svc: {} })
+  const paths = result.files.map((file) => file.path)
   assert.ok(paths.includes('skills/clean/SKILL.md'), '干净文件照常上传')
-  assert.ok(!paths.includes('skills/leak/SKILL.md'), '命中密钥的文件不得上传')
-  assert.ok(blocked.warnings.some((w) => w.includes('疑似密钥值')))
-  assert.deepEqual(blocked.summary.secrets, { skipped: 1, rules: ['openai_key'] })
-
-  const allowed = await skillsSection.export({
-    state: { device: { id: 'd', name: 'n' }, allowSecrets: { skills: true } },
-    svc: {},
-  })
-  assert.ok(allowed.files.map((f) => f.path).includes('skills/leak/SKILL.md'), '放行后应上传')
-  assert.equal(allowed.summary.secrets.skipped, 0)
-  assert.ok(allowed.warnings.some((w) => w.includes('已按放行设置上传')))
-})
-
-test('files 分区：命中疑似密钥默认跳过，放行后上传', async (t) => {
-  const home = withDshHome(t)
-  const src = mkdtempSync(join(tmpdir(), 'one-pack-sec-src-'))
-  t.after(() => rmSync(src, { recursive: true, force: true }))
-  writeRel(src, 'config/prod.json', '{"token": "' + SAMPLES.github_token + '"}')
-  writeRel(src, 'docs/readme.md', 'nothing secret\n')
-  const state = { device: { id: 'd', name: 'n' }, files: { paths: [src], patterns: [] } }
-
-  const blocked = await filesSection.export({ state, svc: {} })
-  const uploaded = blocked.files.map((file) => file.path)
-  assert.ok(uploaded.some((p) => p.endsWith('docs/readme.md')), '干净文件照常上传')
-  assert.ok(!uploaded.some((p) => p.endsWith('config/prod.json')), '命中密钥的文件不得上传')
-  assert.equal(blocked.summary.secrets.skipped, 1)
-  assert.deepEqual(blocked.summary.secrets.rules, ['github_token'])
-
-  const allowed = await filesSection.export({ state: { ...state, allowSecrets: { files: true } }, svc: {} })
-  assert.ok(allowed.files.map((f) => f.path).some((p) => p.endsWith('config/prod.json')))
-  assert.equal(allowed.summary.secrets.skipped, 0)
+  assert.ok(paths.includes('skills/leak/SKILL.md'), '命中密钥的文件默认也上传')
+  assert.ok(result.warnings.some((w) => w.includes('疑似密钥值') && w.includes('已上传')))
+  assert.deepEqual(result.summary.secrets, { skipped: 0, rules: ['openai_key'] })
 })
